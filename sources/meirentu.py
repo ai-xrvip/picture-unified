@@ -39,7 +39,7 @@ if not AI_BASE_URL:
 AI_BASE_URL = AI_BASE_URL.rstrip("/")
 AI_MODEL = (cfg.getenv("AI_MODEL") or cfg.getenv("AGNES_MODEL")
             or ("deepseek-chat" if cfg.getenv("AI_API_KEY") else "agnes-2.0-flash"))
-DEFAULT_VIP_LINK = cfg.getenv("VIP_LINK") or "https://t.me/xiuren88bot?start=buy_487"
+DEFAULT_VIP_LINK = cfg.getenv("VIP_LINK") or "https://t.me/aigril_linxibot?start=buy_1819"
 
 ALBUMS_PER_DAY = int(cfg.getenv("ALBUMS_PER_DAY", "6"))
 START_PAGE = int(cfg.getenv("START_PAGE", "11"))
