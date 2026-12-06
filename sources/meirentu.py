@@ -132,14 +132,18 @@ class SeenMap:
 QUEUE_NAME = "meirentu_backfill_queue.json"
 
 
-def build_backfill_queue(pages, backfill_channels, other_channels, seen):
-    """页 N→1、页内从底往上（旧→新），列出「回填频道缺、而其它频道已有」的图集。
+def build_backfill_queue(from_page, to_page, backfill_channels, other_channels, seen,
+                         require_known=True):
+    """页 from_page → to_page、页内从底往上（旧→新），列出要回填的图集。
+
+    require_known=True：只回填「其它频道已有、回填频道没有」的（正常补缺）。
+    require_known=False：连「其它频道也没有的」一起排（频道被清空后重建，例如清空预览频道）。
 
     冻结成 id 清单而不是每次按页号重走：列表页会随新图发布整体下移
     （每天 6 套 ≈ 5 天掉一页），跨几十天按页号走必然漏图/重发。
     """
     items, seen_ids = [], set()
-    for p in range(pages, 0, -1):
+    for p in range(from_page, to_page - 1, -1):
         albums = get_albums_from_list(p)
         if not albums:
             print(f"  ⚠️ 第 {p} 页没抓到内容，跳过")
@@ -150,12 +154,20 @@ def build_backfill_queue(pages, backfill_channels, other_channels, seen):
                 continue
             seen_ids.add(aid)
             need = any(seen.missing(ch, aid) for ch in backfill_channels)
+            if not need:
+                continue
             known = any(not seen.missing(ch, aid) for ch in other_channels)
-            if need and known:
-                items.append({
-                    "album_id": aid, "url": a["url"],
-                    "title": a.get("title", ""), "date": a.get("date", ""),
-                })
+            if require_known:
+                if not known:
+                    continue
+            elif p == to_page and not known:
+                # 最新页里"谁都没发过"的属于新图，交给日更通道，别冻进回填清单
+                continue
+            items.append({
+                "album_id": aid, "url": a["url"],
+                "title": a.get("title", ""), "date": a.get("date", ""),
+                "page": p,
+            })
     return items
 
 
@@ -502,11 +514,17 @@ def run(args):
         bf_limit = getattr(args, "backfill_limit", 0) or _int_env("BACKFILL_PER_DAY", 6)
         backfill = None if getattr(args, "backfill_rebuild", False) else load_queue(bf_qpath)
         if backfill is None:
-            pages = _int_env("BACKFILL_PAGES", 20)
-            print(f"🧾 [回填] 扫列表页 1..{pages} 生成清单（页 N→1、页内从底往上 = 旧→新）")
-            items = build_backfill_queue(pages, backfill_channels, other_channels, seen)
+            from_page = _int_env("BACKFILL_FROM_PAGE", _int_env("BACKFILL_PAGES", 20))
+            to_page = _int_env("BACKFILL_TO_PAGE", 1)
+            require_known = _int_env("BACKFILL_REQUIRE_KNOWN", 1) == 1
+            print(f"🧾 [回填] 扫列表页 {from_page}→{to_page} 生成清单"
+                  f"（页内从底往上 = 旧→新；require_known={require_known}）")
+            items = build_backfill_queue(from_page, to_page, backfill_channels,
+                                         other_channels, seen, require_known)
             backfill = {"built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                        "cursor": 0, "items": items}
+                        "cursor": 0, "items": items,
+                        "from_page": from_page, "to_page": to_page,
+                        "require_known": require_known}
             if not dry_run:
                 save_queue(bf_qpath, backfill)
             print(f"   清单 {len(items)} 套 → {os.path.basename(bf_qpath)}")
