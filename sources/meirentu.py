@@ -52,7 +52,7 @@ BASE_URL = "https://meirentu.cc"
 LIST_URL = BASE_URL + "/index/{page}.html"
 TG_INTERVAL = 5      # 每套图集处理完后的休息秒数
 UPLOAD_INTERVAL = int(cfg.getenv("PIXHOST_INTERVAL", "1"))  # 每张图片上传间隔（秒），默认 1s
-MAX_ALBUM_IMAGES = int(cfg.getenv("MAX_ALBUM_IMAGES", "100"))  # 单套最多上传张数，超过只取前 N 张并仍标记 seen
+MAX_ALBUM_IMAGES = int(cfg.getenv("MAX_ALBUM_IMAGES", "200"))  # 单套最多上传张数，超过只取前 N 张并仍标记 seen
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
@@ -283,11 +283,22 @@ def get_albums_from_list(page):
         if d:
             date = d.get_text(strip=True)
 
+        # 列表缩略图就是官方海报（XIUREN logo + 编号 + 模特 + 张数），老帖封面用的就是它
+        cover = ""
+        img = li.find("img")
+        if img:
+            cover = (img.get("data-src") or img.get("src") or "").strip()
+            if cover.startswith("//"):
+                cover = "https:" + cover
+            elif cover.startswith("/"):
+                cover = BASE_URL + cover
+
         albums.append({
             "album_id": album_id,
             "url": f"{BASE_URL}/pic/{album_id}.html",
             "title": title,
             "date": date,
+            "cover": cover,
         })
 
     print(f"  找到 {len(albums)} 套图集")
@@ -309,8 +320,11 @@ def collect_images(soup):
     return urls
 
 
-def parse_album(album):
-    """抓取图集全部页面，返回 (图片直链列表, 标题)"""
+def parse_album(album, max_images=0):
+    """抓取图集图片直链，返回 (图片直链列表, 标题)。
+
+    max_images>0 时够了就停（回填只发前 20 张，不用把整套都爬下来）。
+    """
     album_id = album["album_id"]
     title = album.get("title", "")
 
@@ -327,6 +341,9 @@ def parse_album(album):
     page_num = 1
     max_pages = 300
     while page_num < max_pages:
+        if max_images and len(urls) >= max_images:
+            print(f"  ✋ 已够 {len(urls)} 张（目标 {max_images}），不再翻页")
+            break
         next_href = None
         for a in soup.select("div.page a[href]"):
             txt = a.get_text(strip=True)
@@ -352,6 +369,8 @@ def parse_album(album):
         if u not in seen:
             seen.add(u)
             dedup.append(u)
+    if max_images and len(dedup) > max_images:
+        dedup = dedup[:max_images]
     return dedup, title
 
 
@@ -372,15 +391,55 @@ def pixhost_ok():
     return bool(up_core.upload_pixhost(data))
 
 
-def process_album(album, channels, seen, dry_run):
-    """处理一套图集并发送到【指定频道】；只把真正发出去的频道记进各自 seen。"""
+def parse_canonical(session, album):
+    """从详情页 <meta name="description"> 里取官方编号/日期/模特，复原老帖格式。
+
+    description 样例：
+      "秀人网 2026.02.02 No.11306 蕾蕾醒了没 黑色情趣内衣 [62P]模特@蕾蕾醒了没 ..."
+    返回 {"date": "2026.02.02", "no": "11306", "model": "蕾蕾醒了没"} 或 None
+    """
+    r = network.safe_get(session, album["url"], retries=2)
+    if not r:
+        return None
+    soup = BeautifulSoup(r.text, "html.parser")
+    meta = soup.find("meta", attrs={"name": "description"})
+    desc = (meta.get("content") if meta else "") or ""
+    m = re.search(r"秀人网\s*(\d{4}\.\d{2}\.\d{2})\s*No\.?\s*(\d{3,6})\s*([^\s\[\(（]+)", desc)
+    if not m:
+        return None
+    return {"date": m.group(1), "no": m.group(2), "model": m.group(3).strip("@#")}
+
+
+def build_title(session, album, title):
+    """老帖格式优先：`[XiuRen秀人网] 2026.02.02 No.11306 #蕾蕾醒了没`；私购流出保持清洗后的标题。"""
+    if "私购流出" in (title or ""):
+        return title, ""
+    canon = parse_canonical(session, album)
+    if canon:
+        return f"[XiuRen秀人网] {canon['date']} No.{canon['no']} #{canon['model']}", "canon"
+    return title, ""
+
+
+def process_album(album, channels, seen, dry_run, fetch_cap=0):
+    """处理一套图集并发送到【指定频道】；只把真正发出去的频道记进各自 seen。
+
+    fetch_cap>0：只抓/只上传前 N 张（回填只发预览频道时用，会员群本来就有全集）。
+    """
     print(f"\n{'='*55}")
     print(f"处理图集: {album['url']}")
 
-    image_urls, title = parse_album(album)
+    image_urls, title = parse_album(album, fetch_cap)
     if not title:
         title = album.get("title") or "无标题"
-    print(f"  📝 标题: {title}")
+
+    # 老帖格式：官方编号套 `[XiuRen秀人网] 2026.02.02 No.11306 #模特`；私购流出保持清洗后标题
+    title, canon = build_title(SESSION, album, title)
+    if canon:
+        print(f"  📝 标题（官方编号）: {title}")
+        tag_str = ""
+    else:
+        print(f"  📝 标题: {title}")
+        tag_str = None
 
     if not image_urls:
         print("  ⚠️ 无图片，跳过（标记已处理，避免反复重试）")
@@ -401,13 +460,25 @@ def process_album(album, channels, seen, dry_run):
             print(f"  [dry-run] 频道 {ch['chat_id']}: {count} 张（{vip_desc}）")
         return True
 
-    tag_str = generate_tags(title)
-    if tag_str:
-        print(f"  🏷️ 标签: {tag_str}")
+    if tag_str is None:
+        tag_str = generate_tags(title)
+        if tag_str:
+            print(f"  🏷️ 标签: {tag_str}")
 
-    # 下载封面（第一张图）
+    # 下载封面：优先用列表里的官方海报（带 XIUREN logo/编号/模特），失败再退回第一张图
     print("  📥 下载封面...")
-    cover_data, cover_type = img_core.download_image(SESSION, image_urls[0], referer=album["url"])
+    cover_src = album.get("cover") or ""
+    cover_data = cover_type = None
+    if cover_src:
+        cover_data, cover_type = img_core.download_image(
+            SESSION, cover_src, referer=album["url"])
+        if cover_data:
+            print(f"  🖼️ 封面=官方海报 {cover_src[-40:]}")
+    if not cover_data:
+        cover_data, cover_type = img_core.download_image(
+            SESSION, image_urls[0], referer=album["url"])
+        if cover_data:
+            print("  🖼️ 封面=图集第一张（没拿到海报）")
     if not cover_data:
         print("  ⚠️ 封面下载失败，跳过该图集")
         return False
@@ -591,7 +662,10 @@ def run(args):
             if targets:
                 print(f"\n[{backfill['cursor']+1}/{bf_total}] 回填 "
                       f"{item.get('date','')} {item.get('title','')}")
-                process_album(item, targets, seen, dry_run)
+                # 回填只发预览频道：会员群早有全集，只抓/只传前 N 张
+                caps = [ch["max_images"] for ch in targets if ch["max_images"]]
+                cap = max(caps) if caps and len(caps) == len(targets) else 0
+                process_album(item, targets, seen, dry_run, fetch_cap=cap)
                 backfilled += 1
             backfill["cursor"] += 1
             if not dry_run:
