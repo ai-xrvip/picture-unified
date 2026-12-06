@@ -341,8 +341,8 @@ def parse_album(album, max_images=0):
     page_num = 1
     max_pages = 300
     while page_num < max_pages:
-        if max_images and len(urls) >= max_images:
-            print(f"  ✋ 已够 {len(urls)} 张（目标 {max_images}），不再翻页")
+        if max_images and len(set(urls)) >= max_images:
+            print(f"  ✋ 已够 {len(set(urls))} 张不重复图（目标 {max_images}），不再翻页")
             break
         next_href = None
         for a in soup.select("div.page a[href]"):
