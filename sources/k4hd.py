@@ -3,12 +3,8 @@ import os
 import re
 import sys
 import time
+from io import BytesIO
 
-from urllib.parse import urljoin
-import os
-import re
-import sys
-import time
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
@@ -16,6 +12,7 @@ from bs4 import BeautifulSoup
 from core import ai as ai_core
 from core import config as cfg
 from core import images as img_core
+from core import membership as member
 from core import network
 from core import state as state_core
 from core import telegraph as tg_core
@@ -323,9 +320,55 @@ def get_real_images(post_url):
     return all_images[:MAX_IMAGES]
 
 
+def parse_post_views(post_url):
+    """4khd 帖子页没有浏览量字段（实测无 views / 浏览 / post-views），保留占位返回 0。"""
+    return 0
+
+
+POPULAR_URL = "https://www.4khd.com/pages/popular"
+
+
+def normalize_url(u):
+    if not u:
+        return ""
+    if u.startswith("/"):
+        u = BASE_URL.rstrip("/") + u
+    return u.rstrip("/")
+
+
+def get_popular_urls():
+    """站点 popular 榜（实测 36 条）—— 4khd 的热度信号就是「被站方收进热门榜」。"""
+    r = network.safe_get(SESSION, POPULAR_URL)
+    if not r:
+        print("  ⚠️ popular 榜抓取失败，本次 4khd 只按张数分级")
+        return set()
+    soup = BeautifulSoup(r.text, "html.parser")
+    urls = {normalize_url(a["href"]) for a in soup.select("a[href*='/content/']") if a.get("href")}
+    print(f"  🔥 popular 榜 {len(urls)} 条")
+    return urls
+
+
+def load_channels():
+    channels = cfg.load_channels("4khd")
+    default_link = cfg.getenv("VIP_LINK_4KHD")
+    for ch in channels:
+        if ch["vip_link"] is None:
+            ch["vip_link"] = default_link or ""
+    return channels
+
+
 # ============================================================
 #  列表抓取（多主题兼容）
 # ============================================================
+
+def parse_item_views(art):
+    """列表条目里的浏览量：<div class="eyeicon"></div> 2270 —— 取 eyeicon 父节点的数字。"""
+    eye = art.select_one(".eyeicon") if art else None
+    if not eye or not eye.parent:
+        return 0
+    m = re.search(r"([\d,]+)", eye.parent.get_text(" ", strip=True) or "")
+    return int(m.group(1).replace(",", "")) if m else 0
+
 
 def get_new_posts_from_pages(pages, min_pages=MIN_CAT_PAGES):
     all_categorized_posts = []
@@ -423,10 +466,12 @@ def get_new_posts_from_pages(pages, min_pages=MIN_CAT_PAGES):
                                 or ""
                             )
 
-                    page_posts.append({"title": title, "url": full, "cover_url": cover_src})
+                    page_posts.append({"title": title, "url": full, "cover_url": cover_src,
+                                       "views": parse_item_views(art)})
                     global_seen_urls.add(full)
                     print(f"    ✅ 新帖: {title[:50]}... | {full}" +
-                          (f" | 🖼️ {cover_src[:30]}..." if cover_src else ""))
+                          (f" | 🖼️ {cover_src[:30]}..." if cover_src else "") +
+                          f" | 👁 {parse_item_views(art)}")
                 print(f"    本页新增 {len(page_posts)} 条")
             category_posts.append(page_posts)
             time.sleep(0.3)
@@ -512,8 +557,19 @@ def download_crop_upload_all(session, urls, referer):
     return hosted
 
 
-def process_post(title, post_url, cover_url_from_list, channels, dry_run):
-    """处理单个帖子，成功返回 True。dry_run 时只统计不发送。"""
+def series_key(title):
+    """从标题抽出 coser/系列名：
+    '浵卡Tokar – 赞妮 Zani[3.24GB-27photos]' → '浵卡tokar'
+    '一只熊仔吗  艾雅法拉泳装[156MB-28photos]' → '一只熊仔吗'
+    """
+    t = (title or "").strip()
+    head = re.split(r"\s*[–—\-]\s*|\s{2,}|\[", t)[0]
+    return head.strip().lower()[:24]
+
+
+def process_post(title, post_url, cover_url_from_list, channels, chan_seen, dry_run,
+                 popular=None, series_counts=None, list_views=0):
+    """处理单个帖子：按会员分级规则决定「进不进会员群 / 公开放几张」。"""
     clean_t = clean_title(title) or title.strip()
     print(f"\n📥 {clean_t[:60]}")
 
@@ -521,7 +577,19 @@ def process_post(title, post_url, cover_url_from_list, channels, dry_run):
     if not urls:
         print("  ❌ 无图片")
         return False
-    print(f"  图片总数: {len(urls)}")
+    size_mb, declared = member.parse_title_meta(title)
+    image_total = max(len(urls), declared)
+    views = list_views or parse_post_views(post_url)
+    is_hot = normalize_url(post_url) in (popular or set())
+    series_count = (series_counts or {}).get(series_key(title), 1)
+    targets, flags = member.plan(channels, image_total, views, hot=is_hot, title=clean_t,
+                                 size_mb=size_mb, series_count=series_count, source="4khd")
+    targets = [(ch, n) for ch, n in targets if chan_seen.missing(ch, post_url)]
+    print(f"  📊 张数 {image_total}｜浏览 {views}｜体积 {size_mb or '-'}MB"
+          f"｜popular {'是' if is_hot else '否'}｜同系列 {series_count} 次 → {member.describe(flags)}")
+    if not targets:
+        print("  ⏭️ 该发的频道都已发过，跳过")
+        return True
 
     tags = generate_tags(clean_t, urls)
     tag_str = " ".join(tags)
@@ -529,7 +597,11 @@ def process_post(title, post_url, cover_url_from_list, channels, dry_run):
 
     if dry_run:
         mode = "pixhost 上传" if PIXHOST_UPLOAD else "Telegraph 直嵌"
-        print(f"  [dry-run] 将发送到 {len(channels)} 个频道，{mode} {len(urls)} 张图")
+        for ch, n in targets:
+            cnt = "全量" if n == 0 else f"{n} 张"
+            footer, _link = member.footer_of(ch, flags)
+            print(f"  [dry-run] 频道 {ch['chat_id']}（{ch.get('role') or 'preview'}）: {cnt}，"
+                  f"页脚 {'会员导购' if footer == 'vip' else ('搜图bot' if footer == 'promo' else '无')}，{mode}")
         return True
 
     if PIXHOST_UPLOAD:
@@ -537,14 +609,9 @@ def process_post(title, post_url, cover_url_from_list, channels, dry_run):
         if not hosted_urls:
             print("  ❌ 图片上传全部失败")
             return False
-        page_urls = hosted_urls
+        page_urls_all = hosted_urls
     else:
-        page_urls = urls
-
-    telegraph_url = tg_core.create_page(
-        TELEGRAPH_TOKEN, clean_t, page_urls,
-        author_name="4KHD Bot", footer="promo",
-    )
+        page_urls_all = urls
 
     cover_item = None
     if cover_url_from_list:
@@ -560,26 +627,28 @@ def process_post(title, post_url, cover_url_from_list, channels, dry_run):
         print("  ❌ 封面获取失败")
         return False
 
-    caption = build_caption(clean_t, tag_str, telegraph_url)
-    ok = tg_send.send_photo(TOKEN, channels[0]["chat_id"], cover_item[0], cover_item[1], caption)
-    if not ok:
-        print("  ❌ 频道发送失败")
-        return False
-    print("  ✅ 已发送到频道")
+    sent_any = False
+    for ch, n in targets:
+        page_urls = page_urls_all if n == 0 else page_urls_all[:n]
+        footer, vip_link = member.footer_of(ch, flags)
+        telegraph_url = tg_core.create_page(
+            TELEGRAPH_TOKEN, clean_t, page_urls,
+            author_name="4KHD Bot", footer=footer, vip_link=vip_link,
+        )
+        caption = build_caption(clean_t, tag_str, telegraph_url)
 
-    # 可选群组：失败仅警告，不算整体失败
-    for ch in channels[1:]:
         cover_data, cover_ctype = cover_item
         cover_data.seek(0)
-
-        group_ok = tg_send.send_photo(
+        ok = tg_send.send_photo(
             TOKEN, ch["chat_id"], BytesIO(cover_data.read()), cover_ctype, caption
         )
-        if group_ok:
-            print(f"  ✅ 已发送到群组 {ch['chat_id']}")
+        if ok:
+            chan_seen.add(ch, post_url)
+            sent_any = True
+            print(f"  ✅ 已发 {ch['chat_id']}（{len(page_urls)} 张）")
         else:
-            print(f"  ⚠️ 群组 {ch['chat_id']} 发送失败")
-    return True
+            print(f"  ❌ {ch['chat_id']} 发送失败，下次重试")
+    return sent_any
 
 
 # ============================================================
@@ -592,17 +661,21 @@ def run(args):
         print("❌ 缺少 TG_TOKEN")
         return 1
 
-    channels = cfg.load_channels("4khd")
+    channels = load_channels()
     if not channels:
         print("❌ 4khd 频道配置为空")
         return 1
-    main_chat_id = channels[0]["chat_id"]
-    if not main_chat_id and not args.dry_run:
+    if not channels[0]["chat_id"] and not args.dry_run:
         print("❌ 缺少主频道 TG_CHAT_ID_4KHD")
         return 1
 
-    print(f"✅ 频道: 主 {main_chat_id}" +
-          (f" + 群组 {[c['chat_id'] for c in channels[1:]]}" if len(channels) > 1 else ""))
+    chan_seen = member.ChannelSeen(args.state_dir, channels, "4khd", args.dry_run)
+    print("✅ 频道配置:")
+    for ch in channels:
+        role = ch.get("role") or "preview"
+        desc = "全部图片" if ch["max_images"] == 0 else f"前 {ch['max_images']} 张"
+        guide = "，带会员导购" if (ch["vip_link"] and role != "vip") else ""
+        print(f"   - {ch['chat_id']}（{role}，{desc}{guide}）已发 {chan_seen.count(ch)} 条")
 
     if args.dry_run:
         print("  [dry-run] 跳过 Telegraph token 初始化")
@@ -612,38 +685,38 @@ def run(args):
             cache_file=os.path.join(args.state_dir, "4khd_telegraph.token"),
         )
 
-    seen_path = os.path.join(args.state_dir, "4khd_seen.json")
-    seen_file = state_core.StateFile(seen_path)
-    seen = seen_file.load()
-    print(f"📂 seen 记录: {len(seen)} 条")
-
     posts = get_new_posts_from_pages(ALL_CATEGORIES, MIN_CAT_PAGES)
-    new_posts = [p for p in posts if p["url"] not in seen]
+    popular = get_popular_urls()
+    series_counts = {}
+    for p in posts:
+        k = series_key(p["title"])
+        series_counts[k] = series_counts.get(k, 0) + 1
+    top = sorted(series_counts.items(), key=lambda x: -x[1])[:3]
+    print("  🔁 连推系列 top3:", "，".join(f"{k}×{v}" for k, v in top) or "-")
+    new_posts = [p for p in posts
+                 if any(chan_seen.missing(ch, p["url"]) for ch in channels)]
 
     if not new_posts:
         print("暂无新内容")
-        seen_file.save(seen)
         return 0
 
     print(f"发现 {len(new_posts)} 条新内容（发送顺序：从旧到新）")
     success = 0
     for i, p in enumerate(new_posts, 1):
-        ok = process_post(p["title"], p["url"], p.get("cover_url", ""), channels, args.dry_run)
+        ok = process_post(p["title"], p["url"], p.get("cover_url", ""),
+                          channels, chan_seen, args.dry_run, popular, series_counts,
+                          p.get("views", 0))
         if ok:
-            seen.add(p["url"])
             success += 1
         else:
             print(f"  ⚠️ 发送失败，下次运行会重试: {p['url']}")
         print(f"  进度 {i}/{len(new_posts)}，成功 {success} 条")
-        if i % 3 == 0 and not args.dry_run:
-            seen_file.save(seen)
         if args.limit and success >= args.limit:
             print(f"⏹ 已达本次上限 {args.limit} 条")
             break
-        time.sleep(10)
+        if not args.dry_run:
+            time.sleep(10)
 
-    if not args.dry_run:
-        seen_file.save(seen)
     print(f"\n✅ 完成 {success}/{len(new_posts)} 条")
     return 0
 

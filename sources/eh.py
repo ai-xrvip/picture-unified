@@ -16,6 +16,7 @@ from bs4 import BeautifulSoup
 from core import ai as ai_core
 from core import config as cfg
 from core import images as img_core
+from core import membership as member
 from core import network
 from core import state as state_core
 from core import telegraph as tg_core
@@ -66,6 +67,38 @@ def build_cookies():
     if EH_CF_CLEARANCE:
         cookies["cf_clearance"] = EH_CF_CLEARANCE
     return cookies
+
+
+def load_channels():
+    channels = cfg.load_channels("eh")
+    default_link = cfg.getenv("VIP_LINK_EH")
+    for ch in channels:
+        if ch["vip_link"] is None:      # "${VIP_LINK_EH}" 没配 → 该频道不挂导购
+            ch["vip_link"] = default_link or ""
+    return channels
+
+
+def parse_gallery_meta(session, url):
+    """图集详情页 #gdd 表：Pages（总张数）/ Favorited（收藏数，当热度用）。"""
+    meta = {"pages": 0, "favs": 0}
+    r = network.safe_get(session, url, retries=2)
+    if not r:
+        return meta
+    soup = BeautifulSoup(r.text, "html.parser")
+    for tr in soup.select("#gdd tr"):
+        tds = tr.find_all("td")
+        if len(tds) < 2:
+            continue
+        label = tds[0].get_text(" ", strip=True).lower()
+        m = re.search(r"([\d,]+)", tds[1].get_text(" ", strip=True))
+        if not m:
+            continue
+        n = int(m.group(1).replace(",", ""))
+        if label.startswith("pages") or label.startswith("length"):
+            meta["pages"] = n
+        elif label.startswith("favorited") or label.startswith("favorites"):
+            meta["favs"] = n
+    return meta
 
 
 # ========= 标题清洗 / 规则标签兜底 =========
@@ -325,23 +358,25 @@ def download_and_upload_all(session, urls):
 # ========= 主流程 =========
 
 def run(args):
-    if not TELEGRAPH_TOKEN:
+    if not TELEGRAPH_TOKEN and not args.dry_run:
         print("❌ 未配置 TELEGRAPH_TOKEN，退出")
         return 1
-    if not BOT_TOKEN or not MAIN_CHANNEL:
-        print("❌ 缺少 BOT_TOKEN 或 MAIN_CHANNEL_ID")
+    if not BOT_TOKEN and not args.dry_run:
+        print("❌ 缺少 BOT_TOKEN")
         return 1
 
-    channels = cfg.load_channels("eh")
+    channels = load_channels()
     if not channels:
         print("❌ eh 频道配置为空")
         return 1
-    chat_id = channels[0]["chat_id"]
 
-    seen_path = os.path.join(args.state_dir, "eh_seen.json")
-    seen_file = state_core.StateFile(seen_path)
-    seen = seen_file.load()
-    print(f"📂 已发记录: {len(seen)} 条")
+    chan_seen = member.ChannelSeen(args.state_dir, channels, "eh", args.dry_run)
+    print("✅ 频道配置:")
+    for ch in channels:
+        role = ch.get("role") or "preview"
+        desc = "全部图片" if ch["max_images"] == 0 else f"前 {ch['max_images']} 张"
+        guide = "，带会员导购" if (ch["vip_link"] and role != "vip") else ""
+        print(f"   - {ch['chat_id']}（{role}，{desc}{guide}）已发 {chan_seen.count(ch)} 条")
 
     session = network.new_session(HEADERS, build_cookies())
     galleries = get_galleries(session)
@@ -349,71 +384,90 @@ def run(args):
     processed = 0
     for g in galleries:
         uid = f"{g['gid']}_{g['token']}"
-        if uid in seen:
-            print(f"⏭️ 跳过已发: {g['title']}")
+        if all(not chan_seen.missing(ch, uid) for ch in channels):
+            print(f"⏭️ 所有频道都已发: {g['title']}")
             continue
 
         print(f"\n处理: {g['title']}")
 
+        meta = parse_gallery_meta(session, g["url"])
+        urls = get_all_image_urls(session, g["url"])
+        image_total = max(meta["pages"], len(urls))
+        targets, flags = member.plan(channels, image_total, meta["favs"],
+                                     title=g["title"], source="eh")
+        targets = [(ch, n) for ch, n in targets if chan_seen.missing(ch, uid)]
+        print(f"  📊 张数 {image_total}｜收藏 {meta['favs']} → {member.describe(flags)}")
+
+        if not targets:
+            print("  ⏭️ 该发的频道都已发过，跳过")
+            continue
+
         if args.dry_run:
-            urls = get_all_image_urls(session, g["url"])
-            print(f"  [dry-run] 图片直链 {len(urls)} 张，将上传 pixhost 并发送到 {chat_id}")
+            for ch, n in targets:
+                cnt = "全量" if n == 0 else f"{n} 张"
+                footer, _link = member.footer_of(ch, flags)
+                print(f"  [dry-run] 频道 {ch['chat_id']}（{ch.get('role') or 'preview'}）: "
+                      f"{cnt}，页脚 {'会员导购' if footer == 'vip' else ('搜图bot' if footer == 'promo' else '无')}")
             processed += 1
             if args.limit and processed >= args.limit:
                 print(f"⏹ 已达本次上限 {args.limit} 条")
                 break
             continue
 
-        urls = get_all_image_urls(session, g["url"])
         if not urls:
             print("  ⚠️ 未抓到图片 URL，跳过")
-            seen.add(uid)
-            seen_file.save(seen)
+            for ch, _n in targets:
+                chan_seen.add(ch, uid)
             continue
 
         print(f"  🔗 共获取 {len(urls)} 个图片 URL")
         img_urls, cover_candidates = download_and_upload_all(session, urls)
-
         if not img_urls:
             print("  ⚠️ 没有图片上传成功，跳过")
-            seen.add(uid)
-            seen_file.save(seen)
+            for ch, _n in targets:
+                chan_seen.add(ch, uid)
             continue
-
         print(f"  ✅ 成功上传 {len(img_urls)}/{len(urls)} 张到 pixhost")
 
         zh_title, tags = generate_title_and_tags_ai(g["title"])
 
-        telegraph_url = tg_core.create_page(
-            TELEGRAPH_TOKEN, zh_title, img_urls,
-            author_name="EH Cosplay Bot", footer="promo",
-        )
-        if not telegraph_url:
-            print("  ⚠️ Telegraph 页面创建失败，跳过")
-            seen.add(uid)
-            seen_file.save(seen)
-            continue
-
         if not cover_candidates:
             print("  ⚠️ 无封面候选，跳过")
-            seen.add(uid)
-            seen_file.save(seen)
+            for ch, _n in targets:
+                chan_seen.add(ch, uid)
             continue
-
         cover = img_core.pick_cover(cover_candidates)
-        caption = (
-            f"<b>{zh_title}</b>\n"
-            f"{tags}\n\n"
-            f"<a href='{telegraph_url}'>👉 点击查看图集/View Photo Gallery</a>"
-        )
-        ok = tg_send.send_photo(BOT_TOKEN, chat_id, BytesIO(cover), "image/jpeg", caption)
-        if not ok:
-            print("  ❌ 频道发送失败，不标记已发（下次重试）")
+
+        sent_any = False
+        for ch, n in targets:
+            page_urls = img_urls if n == 0 else img_urls[:n]
+            footer, vip_link = member.footer_of(ch, flags)
+            telegraph_url = tg_core.create_page(
+                TELEGRAPH_TOKEN, zh_title, page_urls,
+                author_name="EH Cosplay Bot", footer=footer, vip_link=vip_link,
+            )
+            if not telegraph_url:
+                print(f"  ⚠️ [{ch['chat_id']}] Telegraph 页面创建失败，跳过该频道")
+                continue
+
+            caption = (
+                f"<b>{zh_title}</b>\n"
+                f"{tags}\n\n"
+                f"<a href='{telegraph_url}'>👉 点击查看图集/View Photo Gallery</a>"
+            )
+            ok = tg_send.send_photo(BOT_TOKEN, ch["chat_id"], BytesIO(cover), "image/jpeg", caption)
+            if ok:
+                chan_seen.add(ch, uid)
+                sent_any = True
+                print(f"  ✅ 已发 {ch['chat_id']}（{len(page_urls)} 张）")
+            else:
+                print(f"  ❌ {ch['chat_id']} 发送失败，下次重试")
+
+        if not sent_any:
+            print("  ❌ 所有频道都失败，不标记已发（下次重试）")
             continue
 
         print(f"  ✅ 发送完成: {g['title']}")
-        seen.add(uid)
-        seen_file.save(seen)
         processed += 1
 
         if args.limit and processed >= args.limit:

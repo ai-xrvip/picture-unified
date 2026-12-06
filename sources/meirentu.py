@@ -5,6 +5,7 @@
 标题自动清洗：秀人付费→[Xiuren私购流出]，删除 秀人番外、.B011/No.N002、[]88P 等多余字符，保留 Vol.N007 编号。
 状态：state/meirentu_seen.json + state/meirentu_page.txt
 """
+import json
 import os
 import re
 import sys
@@ -39,6 +40,7 @@ if not AI_BASE_URL:
 AI_BASE_URL = AI_BASE_URL.rstrip("/")
 AI_MODEL = (cfg.getenv("AI_MODEL") or cfg.getenv("AGNES_MODEL")
             or ("deepseek-chat" if cfg.getenv("AI_API_KEY") else "agnes-2.0-flash"))
+# 换机器人后的兜底导购链接（只有预览频道用；会员群 vip_link 显式 "" 不引导）
 DEFAULT_VIP_LINK = cfg.getenv("VIP_LINK") or "https://t.me/aigril_linxibot?start=buy_1819"
 
 ALBUMS_PER_DAY = int(cfg.getenv("ALBUMS_PER_DAY", "6"))
@@ -68,7 +70,115 @@ def load_channels():
         # "${VIP_LINK}" 未设置 → 用全局默认引导链接；显式 "" = 不引导
         if ch["vip_link"] is None:
             ch["vip_link"] = DEFAULT_VIP_LINK
+        if ch.get("role") == "vip" and ch["vip_link"]:
+            # 会员群不该带导购链接：换机器人只改预览频道，会员群保持纯净
+            print(f"  ⚠️ 会员群 {ch['chat_id']} 配了 vip_link，会插引导页脚；"
+                  f"如只想改预览频道，把它改回 \"\"")
     return channels
+
+
+# ==================== 每频道独立 seen ====================
+
+def _int_env(name, default):
+    raw = cfg.getenv(name) or str(default)
+    try:
+        return int(raw)
+    except ValueError:
+        print(f"  ⚠️ {name}={raw!r} 不是整数，按 {default} 处理")
+        return default
+
+
+def channel_key(ch):
+    return str(ch["chat_id"])
+
+
+def channel_seen_path(state_dir, ch):
+    """每频道一个 seen 文件。channels.json 里用 "seen" 指定，不填就按 chat_id 生成。"""
+    name = (ch.get("seen") or "").strip()
+    if not name:
+        slug = re.sub(r"[^0-9A-Za-z]+", "_", str(ch["chat_id"])).strip("_") or "chan"
+        name = f"meirentu_seen_{slug}.json"
+    return os.path.join(state_dir, name)
+
+
+class SeenMap:
+    """chat_id → 已发集合，各写各的文件；清一个不影响另一个。"""
+
+    def __init__(self, state_dir, channels, dry_run=False):
+        self.dry_run = dry_run
+        self.files = {}
+        self.sets = {}
+        for ch in channels:
+            k = channel_key(ch)
+            sf = state_core.StateFile(channel_seen_path(state_dir, ch))
+            self.files[k] = sf
+            self.sets[k] = sf.load()
+
+    def missing(self, ch, album_id):
+        return album_id not in self.sets.get(channel_key(ch), set())
+
+    def add(self, ch, album_id):
+        k = channel_key(ch)
+        self.sets.setdefault(k, set()).add(album_id)
+        if not self.dry_run:
+            self.files[k].save(self.sets[k])
+
+    def count(self, ch):
+        return len(self.sets.get(channel_key(ch), set()))
+
+
+# ==================== 回填清单（按页 N→1 冻结）====================
+
+QUEUE_NAME = "meirentu_backfill_queue.json"
+
+
+def build_backfill_queue(pages, backfill_channels, other_channels, seen):
+    """页 N→1、页内从底往上（旧→新），列出「回填频道缺、而其它频道已有」的图集。
+
+    冻结成 id 清单而不是每次按页号重走：列表页会随新图发布整体下移
+    （每天 6 套 ≈ 5 天掉一页），跨几十天按页号走必然漏图/重发。
+    """
+    items, seen_ids = [], set()
+    for p in range(pages, 0, -1):
+        albums = get_albums_from_list(p)
+        if not albums:
+            print(f"  ⚠️ 第 {p} 页没抓到内容，跳过")
+            continue
+        for a in reversed(albums):
+            aid = a["album_id"]
+            if aid in seen_ids:
+                continue
+            seen_ids.add(aid)
+            need = any(seen.missing(ch, aid) for ch in backfill_channels)
+            known = any(not seen.missing(ch, aid) for ch in other_channels)
+            if need and known:
+                items.append({
+                    "album_id": aid, "url": a["url"],
+                    "title": a.get("title", ""), "date": a.get("date", ""),
+                })
+    return items
+
+
+def load_queue(path):
+    if not os.path.exists(path) or os.path.getsize(path) == 0:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            q = json.load(f)
+        q.setdefault("items", [])
+        q.setdefault("cursor", 0)
+        return q
+    except Exception as e:
+        print(f"  ⚠️ 回填清单读取失败（重建）: {e}")
+        return None
+
+
+def save_queue(path, q):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(q, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
 
 
 def clean_title(title):
@@ -250,8 +360,8 @@ def pixhost_ok():
     return bool(up_core.upload_pixhost(data))
 
 
-def process_album(album, seen, state, channels, dry_run, limit_mode=False):
-    """处理一套图集，成功返回 True，失败返回 False"""
+def process_album(album, channels, seen, dry_run):
+    """处理一套图集并发送到【指定频道】；只把真正发出去的频道记进各自 seen。"""
     print(f"\n{'='*55}")
     print(f"处理图集: {album['url']}")
 
@@ -261,10 +371,9 @@ def process_album(album, seen, state, channels, dry_run, limit_mode=False):
     print(f"  📝 标题: {title}")
 
     if not image_urls:
-        print("  ⚠️ 无图片，跳过")
-        if not dry_run:
-            seen.add(album["album_id"])
-            state.save(seen)
+        print("  ⚠️ 无图片，跳过（标记已处理，避免反复重试）")
+        for ch in channels:
+            seen.add(ch, album["album_id"])
         return False
 
     print(f"  🖼️ 原图 {len(image_urls)} 张")
@@ -312,7 +421,7 @@ def process_album(album, seen, state, channels, dry_run, limit_mode=False):
         return False
 
     # 每个频道独立生成 Telegraph 页面并发送（图片只上传一次）
-    sent_any = False
+    delivered = []
     for ch in channels:
         n = ch["max_images"]
         urls = pixhost_urls if n == 0 else pixhost_urls[:n]
@@ -323,22 +432,24 @@ def process_album(album, seen, state, channels, dry_run, limit_mode=False):
             author_name="XiuRen Bot", footer="vip", vip_link=ch["vip_link"],
         )
         if not telegraph_url:
-            print(f"  ❌ 频道 {ch['chat_id']} 页面创建失败，跳过")
+            print(f"  ❌ 频道 {ch['chat_id']} 页面创建失败，跳过（该频道不标记已发）")
             continue
         print(f"  ✅ 页面: {telegraph_url}")
 
         caption_head = f"{title}\n{tag_str}" if tag_str else title
         caption = f"{caption_head}\n\n<a href=\"{telegraph_url}\">👉 点击观看图集</a>"
         print(f"  📸 发送封面到频道 {ch['chat_id']}...")
-        tg_send.send_photo(TOKEN, ch["chat_id"], cover_data, cover_type, caption)
-        sent_any = True
+        if tg_send.send_photo(TOKEN, ch["chat_id"], cover_data, cover_type, caption):
+            delivered.append(ch)
+        else:
+            print(f"  ❌ 频道 {ch['chat_id']} 发送失败（该频道不标记已发，下次重试）")
 
-    if not sent_any:
-        print("  ❌ 所有频道发送失败，该图集不标记已处理，明天重试")
+    if not delivered:
+        print("  ❌ 所有目标频道发送失败，该图集不标记已处理，下次重试")
         return False
 
-    seen.add(album["album_id"])
-    state.save(seen)
+    for ch in delivered:
+        seen.add(ch, album["album_id"])
     time.sleep(TG_INTERVAL)
     return True
 
@@ -357,63 +468,127 @@ def run(args):
         print("❌ 未配置 TELEGRAPH_TOKEN，无法创建 Telegraph 页面，退出")
         return 1
 
+    dry_run = args.dry_run
+    os.makedirs(args.state_dir, exist_ok=True)
+    seen = SeenMap(args.state_dir, channels, dry_run)
+
+    backfill_channels = [ch for ch in channels if ch.get("backfill")]
+    other_channels = [ch for ch in channels if not ch.get("backfill")]
+
     print("✅ 频道配置:")
     for ch in channels:
         desc = "全部图片" if ch["max_images"] == 0 else f"前 {ch['max_images']} 张"
-        print(f"   - {ch['chat_id']}（{desc}{'，带会员引导' if ch['vip_link'] else ''}）")
-    print("🚀 meirentu.cc 图集抓取 → pixhost → Telegraph → 多频道")
+        flags = ["带会员引导"] if ch["vip_link"] else []
+        if ch.get("backfill"):
+            flags.append("回填")
+        tail = ("，" + "，".join(flags)) if flags else ""
+        print(f"   - {ch['chat_id']}（{desc}{tail}）已发 {seen.count(ch)} 套"
+              f" ← {os.path.basename(channel_seen_path(args.state_dir, ch))}")
+    print("🚀 meirentu.cc 图集抓取 → pixhost → Telegraph → 多频道（每频道独立 seen）")
 
-    if not args.dry_run:
+    if not dry_run:
         print("🔍 pixhost 自检（上传 1x1 测试图）...")
         if not pixhost_ok():
             print("❌ pixhost 当前不可用（上传测试失败），本次运行终止，避免整批失败白跑；稍后手动重试")
             return 2
         print("✅ pixhost 可用")
 
-    seen_path = os.path.join(args.state_dir, "meirentu_seen.json")
-    seen_file = state_core.StateFile(seen_path)
-    seen = seen_file.load()
+    # ── 回填清单先备好：日更通道要参考它，避开「留给回填」的老图集，保证回填是干净的 旧→新 ──
+    bf_limit = 0
+    backfill = None
+    bf_pending = set()
+    bf_qpath = os.path.join(args.state_dir, QUEUE_NAME)
+    if backfill_channels and not getattr(args, "daily_only", False):
+        bf_limit = getattr(args, "backfill_limit", 0) or _int_env("BACKFILL_PER_DAY", 6)
+        backfill = None if getattr(args, "backfill_rebuild", False) else load_queue(bf_qpath)
+        if backfill is None:
+            pages = _int_env("BACKFILL_PAGES", 20)
+            print(f"🧾 [回填] 扫列表页 1..{pages} 生成清单（页 N→1、页内从底往上 = 旧→新）")
+            items = build_backfill_queue(pages, backfill_channels, other_channels, seen)
+            backfill = {"built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "cursor": 0, "items": items}
+            if not dry_run:
+                save_queue(bf_qpath, backfill)
+            print(f"   清单 {len(items)} 套 → {os.path.basename(bf_qpath)}")
+        bf_pending = {it["album_id"] for it in backfill["items"][backfill["cursor"]:]}
+        print(f"🧾 [回填] 待发 {len(bf_pending)} 套，本次上限 {bf_limit} 套")
 
+    def wants(ch, aid):
+        """日更通道要不要发：回填频道的老图集交给回填清单，避免打乱顺序。"""
+        if ch.get("backfill") and aid in bf_pending:
+            return False
+        return seen.missing(ch, aid)
+
+    # ── 日更通道：最新页，该发的频道都发（会员群靠这条不停更）──
+    processed = 0
     page_path = os.path.join(args.state_dir, "meirentu_page.txt")
     page = state_core.load_page(page_path, args.start_page or START_PAGE)
-    print(f"📌 当前页码: {page}，每日上限: {ALBUMS_PER_DAY} 套")
+    if not getattr(args, "backfill_only", False):
+        limit = args.limit or ALBUMS_PER_DAY
+        print(f"📌 [日更] 当前页码: {page}，每日上限: {limit} 套")
+        while processed < limit:
+            albums = get_albums_from_list(page)
+            if not albums:
+                print("❌ 列表页无内容，退出")
+                return 1
 
-    dry_run = args.dry_run
-    limit = args.limit or ALBUMS_PER_DAY
-    processed = 0
-    while processed < limit:
-        albums = get_albums_from_list(page)
-        if not albums:
-            print("❌ 列表页无内容，退出")
-            return 1
+            new_albums = [a for a in albums
+                          if any(wants(ch, a["album_id"]) for ch in channels)]
+            print(f"  新图集: {len(new_albums)}/{len(albums)}")
 
-        new_albums = [a for a in albums if a["album_id"] not in seen]
-        print(f"  新图集: {len(new_albums)}/{len(albums)}")
+            if not new_albums:
+                if page <= MIN_PAGE:
+                    print("✅ 已爬完最新一页，任务完成")
+                    break
+                page -= 1
+                if not dry_run:
+                    state_core.save_page(page_path, page)
+                print(f"本页已全部处理，翻到上一页（更新）→ 第 {page} 页")
+                continue
 
-        if not new_albums:
-            if page <= MIN_PAGE:
-                print("✅ 已爬完最新一页，任务完成")
+            # 从页面最底往上处理（列表顶部是最新内容）
+            new_albums = list(reversed(new_albums))
+            quota_left = limit - processed
+            taken = new_albums[:quota_left]
+            for album in taken:
+                targets = [ch for ch in channels if wants(ch, album["album_id"])]
+                if targets:
+                    process_album(album, targets, seen, dry_run)
+                processed += 1
+
+            remaining_on_page = len(new_albums) - len(taken)
+            if remaining_on_page > 0:
+                print(f"本页还剩 {remaining_on_page} 套，明天继续")
                 break
-            page -= 1
+
+    # ── 回填通道：按冻结清单（页 N→1、页内从底往上 = 旧→新）补缺的频道，不占日更额度 ──
+    backfilled = 0
+    bf_total = bf_cursor = 0
+    if backfill_channels and not getattr(args, "daily_only", False):
+        bf_total, bf_cursor = len(backfill["items"]), backfill["cursor"]
+        print(f"\n▶️ [回填] 进度 {bf_cursor}/{bf_total}，本次上限 {bf_limit} 套")
+        while backfill["cursor"] < bf_total and backfilled < bf_limit:
+            item = backfill["items"][backfill["cursor"]]
+            targets = [ch for ch in backfill_channels if seen.missing(ch, item["album_id"])]
+            if targets:
+                print(f"\n[{backfill['cursor']+1}/{bf_total}] 回填 "
+                      f"{item.get('date','')} {item.get('title','')}")
+                process_album(item, targets, seen, dry_run)
+                backfilled += 1
+            backfill["cursor"] += 1
             if not dry_run:
-                state_core.save_page(page_path, page)
-            print(f"本页已全部处理，翻到上一页（更新）→ 第 {page} 页")
-            continue
+                save_queue(bf_qpath, backfill)
+        bf_cursor = backfill["cursor"]
+        if bf_total and bf_cursor >= bf_total:
+            print("\n✅ [回填] 清单已跑完")
+        elif bf_total:
+            left = bf_total - bf_cursor
+            print(f"\n⏳ [回填] 还剩 {left} 套，按每天 {bf_limit} 套约 {left // max(bf_limit, 1) + 1} 天")
 
-        # 从页面最底往上处理（列表顶部是最新内容）
-        new_albums = list(reversed(new_albums))
-        quota_left = limit - processed
-        taken = new_albums[:quota_left]
-        for album in taken:
-            process_album(album, seen, seen_file, channels, dry_run)
-            processed += 1
-
-        remaining_on_page = len(new_albums) - len(taken)
-        if remaining_on_page > 0:
-            print(f"本页还剩 {remaining_on_page} 套，明天继续")
-            break
-
-    print(f"\n🎉 本次完成 {processed} 套，下次从第 {page} 页继续")
+    print(f"\n🎉 本次日更 {processed} 套；回填 {backfilled} 套"
+          + (f"（回填进度 {bf_cursor}/{bf_total}）" if bf_total else ""))
+    if not getattr(args, "backfill_only", False):
+        print(f"   下次日更从第 {page} 页继续")
     return 0
 
 

@@ -44,6 +44,14 @@ jobs:
           TG_TOKEN_4KHD: ${{ secrets.TG_TOKEN_4KHD }}
           TG_CHAT_ID_4KHD: ${{ secrets.TG_CHAT_ID_4KHD }}
           TG_GROUP_ID: ${{ secrets.TG_GROUP_ID }}
+          # 会员制度：VIP 私密频道 + 导购链接 + 分级阈值
+          TG_CHAT_ID_4KHD_VIP: ${{ secrets.TG_CHAT_ID_4KHD_VIP }}
+          VIP_LINK_4KHD: ${{ secrets.VIP_LINK_4KHD }}
+          BIG_IMAGES_THRESHOLD: ${{ vars.BIG_IMAGES_THRESHOLD }}
+          HOT_VIEW_THRESHOLD: ${{ vars.HOT_VIEW_THRESHOLD }}
+          BIG_PUBLIC_IMAGES: ${{ vars.BIG_PUBLIC_IMAGES }}
+          HOT_PUBLIC_IMAGES: ${{ vars.HOT_PUBLIC_IMAGES }}
+          VIP_MIRROR_PUBLIC: ${{ vars.VIP_MIRROR_PUBLIC }}
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
           AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
           AI_MODEL: ${{ secrets.AI_MODEL }}

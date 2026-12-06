@@ -25,7 +25,9 @@ def resolve_ref(value, env=None):
 
 def load_channels(source, channels_json="channels.json"):
     """频道配置：优先环境变量 CHANNELS_<SOURCE>（JSON），否则读 channels.json 对应段。
-    每项支持: chat_id / max_images / vip_link / optional / group
+    每项支持: chat_id / max_images / vip_link / optional / group / role / seen / backfill
+    role: "preview"(预览频道) / "vip"(会员群) / ""(不区分)，重发与清空工具按它挑目标
+    seen: 该频道独立的状态文件名（默认按 chat_id 生成）；backfill: true = 这个频道按冻结清单回填
     """
     raw = getenv(f"CHANNELS_{source.upper()}")
     if raw:
@@ -46,6 +48,11 @@ def load_channels(source, channels_json="channels.json"):
             "max_images": int(ch.get("max_images", 0) or 0),
             "vip_link": resolve_ref(ch["vip_link"]) if "vip_link" in ch else None,
             "optional": bool(ch.get("optional", False)),
+            "role": (ch.get("role") or "").strip().lower(),
+            "seen": (ch.get("seen") or "").strip(),
+            "backfill": bool(ch.get("backfill", False)),
+            # cap=false：该频道不套会员分级截断（镜像群用），总是按自己的 max_images 发
+            "cap": bool(ch.get("cap", True)),
         })
     return channels
 

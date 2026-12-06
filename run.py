@@ -35,6 +35,14 @@ def main():
     parser.add_argument("--start-page", type=int, default=0, help="meirentu 起始页覆盖")
     parser.add_argument("--state-dir", default=os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "state"), help="状态目录（默认 state/）")
+    parser.add_argument("--backfill-only", action="store_true",
+                        help="meirentu：只跑回填通道，不做日更")
+    parser.add_argument("--daily-only", action="store_true",
+                        help="meirentu：只跑日更通道，不做回填")
+    parser.add_argument("--backfill-limit", type=int, default=0,
+                        help="meirentu：本次回填上限（0=读 BACKFILL_PER_DAY，默认 6）")
+    parser.add_argument("--backfill-rebuild", action="store_true",
+                        help="meirentu：重建回填清单（默认复用 state/meirentu_backfill_queue.json）")
     parser.add_argument("--list", action="store_true", help="列出数据源")
     args = parser.parse_args()
 

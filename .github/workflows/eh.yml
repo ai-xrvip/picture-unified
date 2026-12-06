@@ -47,6 +47,14 @@ jobs:
           EH_PASS_HASH: ${{ secrets.EH_PASS_HASH }}
           EH_CF_CLEARANCE: ${{ secrets.EH_CF_CLEARANCE }}
           TELEGRAPH_TOKEN: ${{ secrets.TELEGRAPH_TOKEN }}
+          # 会员制度：VIP 私密频道 + 导购链接 + 分级阈值
+          EH_VIP_CHANNEL_ID: ${{ secrets.EH_VIP_CHANNEL_ID }}
+          VIP_LINK_EH: ${{ secrets.VIP_LINK_EH }}
+          BIG_IMAGES_THRESHOLD: ${{ vars.BIG_IMAGES_THRESHOLD }}
+          HOT_VIEW_THRESHOLD: ${{ vars.HOT_VIEW_THRESHOLD }}
+          BIG_PUBLIC_IMAGES: ${{ vars.BIG_PUBLIC_IMAGES }}
+          HOT_PUBLIC_IMAGES: ${{ vars.HOT_PUBLIC_IMAGES }}
+          VIP_MIRROR_PUBLIC: ${{ vars.VIP_MIRROR_PUBLIC }}
           AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
           AGNES_MODEL: ${{ secrets.AGNES_MODEL }}
           AGNES_BASE_URL: ${{ secrets.AGNES_BASE_URL }}
