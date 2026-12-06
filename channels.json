@@ -1,13 +1,22 @@
 {
   "eh": [
-    { "chat_id": "${MAIN_CHANNEL_ID}" }
+    { "chat_id": "${MAIN_CHANNEL_ID}", "role": "preview", "max_images": 0,
+      "vip_link": "${VIP_LINK_EH}", "seen": "eh_seen.json" },
+    { "chat_id": "${EH_VIP_CHANNEL_ID}", "role": "vip", "max_images": 0,
+      "vip_link": "", "optional": true, "seen": "eh_seen_vip.json" }
   ],
   "meirentu": [
-    { "chat_id": "${TG_CHAT_ID_A}", "max_images": 20, "vip_link": "${VIP_LINK}" },
-    { "chat_id": "${TG_CHAT_ID_B}", "max_images": 0, "vip_link": "" }
+    { "chat_id": "${TG_CHAT_ID_A}", "max_images": 20, "vip_link": "${VIP_LINK}",
+      "role": "preview", "seen": "meirentu_seen_preview.json", "backfill": true },
+    { "chat_id": "${TG_CHAT_ID_B}", "max_images": 0, "vip_link": "",
+      "role": "vip", "seen": "meirentu_seen.json" }
   ],
   "4khd": [
-    { "chat_id": "${TG_CHAT_ID_4KHD}" },
-    { "chat_id": "${TG_GROUP_ID}", "optional": true }
+    { "chat_id": "${TG_CHAT_ID_4KHD}", "role": "preview", "max_images": 0,
+      "vip_link": "${VIP_LINK_4KHD}", "seen": "4khd_seen.json" },
+    { "chat_id": "${TG_CHAT_ID_4KHD_VIP}", "role": "vip", "max_images": 0,
+      "vip_link": "", "optional": true, "seen": "4khd_seen_vip.json" },
+    { "chat_id": "${TG_GROUP_ID}", "optional": true, "seen": "4khd_seen.json",
+      "vip_link": "", "cap": false }
   ]
 }

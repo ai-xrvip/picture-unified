@@ -6,6 +6,10 @@ import requests
 PROMO_IMG = "https://i.ibb.co/bYwH4Y2/Chat-GPT-Image-2026-7-2-23-55-12.png"
 PROMO_BOT = "http://t.me/fljtkwbot"
 
+# 会员引导文案（换机器人时只改环境变量即可，不用动代码）
+VIP_FOOTER_PRE = os.getenv("VIP_FOOTER_PRE", "🚀 查看完整版图集，点击 ")
+VIP_FOOTER_LABEL = os.getenv("VIP_FOOTER_LABEL", "✨ 加入会员群 ✨")
+
 
 def create_page(token, title, image_urls, author_name="Picture Bot",
                 footer=None, vip_link=None, title_max=256):
@@ -32,8 +36,8 @@ def create_page(token, title, image_urls, author_name="Picture Bot",
         children.append({
             "tag": "h3",
             "children": [
-                "🚀 查看完整版图集，点击 ",
-                {"tag": "a", "attrs": {"href": vip_link}, "children": ["✨ 加入会员群 ✨"]},
+                VIP_FOOTER_PRE,
+                {"tag": "a", "attrs": {"href": vip_link}, "children": [VIP_FOOTER_LABEL]},
             ],
         })
 

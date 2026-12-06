@@ -13,6 +13,10 @@ on:
         description: "1=只分析不发送"
         required: false
         default: ""
+      backfill_limit:
+        description: "本次回填几套（留空=仓库变量 BACKFILL_PER_DAY，再缺省 6）"
+        required: false
+        default: ""
 
 concurrency:
   group: crawl-meirentu
@@ -45,6 +49,9 @@ jobs:
           TG_CHAT_ID_A: ${{ secrets.TG_CHAT_ID_A }}
           TG_CHAT_ID_B: ${{ secrets.TG_CHAT_ID_B }}
           VIP_LINK: ${{ secrets.VIP_LINK }}
+          # 回填节奏：仓库 Settings → Secrets and variables → Actions → Variables 里配，不配就是 6
+          BACKFILL_PER_DAY: ${{ vars.BACKFILL_PER_DAY }}
+          BACKFILL_PAGES: ${{ vars.BACKFILL_PAGES }}
           TELEGRAPH_TOKEN: ${{ secrets.TELEGRAPH_TOKEN }}
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
           AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
@@ -52,6 +59,7 @@ jobs:
         run: |
           ARGS="meirentu"
           [ -n "${{ github.event.inputs.limit }}" ] && ARGS="$ARGS --limit ${{ github.event.inputs.limit }}"
+          [ -n "${{ github.event.inputs.backfill_limit }}" ] && ARGS="$ARGS --backfill-limit ${{ github.event.inputs.backfill_limit }}"
           [ "${{ github.event.inputs.dry_run }}" = "1" ] && ARGS="$ARGS --dry-run"
           python run.py $ARGS
 

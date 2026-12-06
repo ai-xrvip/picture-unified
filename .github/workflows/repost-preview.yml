@@ -1,0 +1,75 @@
+name: repost-preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "本次重发几套（默认 30）"
+        required: false
+        default: "30"
+      order:
+        description: "oldest=从最旧开始 / newest=从最新开始"
+        required: false
+        default: "oldest"
+      pages:
+        description: "扫描列表页数（默认 20）"
+        required: false
+        default: "20"
+      dry_run:
+        description: "1=只出计划不发"
+        required: false
+        default: ""
+
+concurrency:
+  group: repost-preview
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  repost:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Repost to preview channel only
+        env:
+          PYTHONUNBUFFERED: "1"
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID_A: ${{ secrets.TG_CHAT_ID_A }}
+          TG_CHAT_ID_B: ${{ secrets.TG_CHAT_ID_B }}
+          VIP_LINK: ${{ secrets.VIP_LINK }}
+          TELEGRAPH_TOKEN: ${{ secrets.TELEGRAPH_TOKEN }}
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
+          AI_MODEL: ${{ secrets.AI_MODEL }}
+        run: |
+          ARGS="tools/repost_preview.py --limit ${{ github.event.inputs.limit }} --order ${{ github.event.inputs.order }} --pages ${{ github.event.inputs.pages }}"
+          [ "${{ github.event.inputs.dry_run }}" = "1" ] && ARGS="$ARGS --dry-run"
+          python $ARGS
+
+      - name: Commit repost cursor
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add state/
+          if git diff --staged --quiet; then
+            echo "No changes"
+          else
+            git commit -m "chore: repost progress [skip ci]"
+            git pull --rebase --autostash
+            git push
+          fi
