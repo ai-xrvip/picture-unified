@@ -392,11 +392,12 @@ def pixhost_ok():
 
 
 def parse_canonical(session, album):
-    """从详情页 <meta name="description"> 里取官方编号/日期/模特，复原老帖格式。
+    """从详情页 <meta name="description"> 取官方系列/日期/编号/模特，复原老帖格式。
 
-    description 样例：
-      "秀人网 2026.02.02 No.11306 蕾蕾醒了没 黑色情趣内衣 [62P]模特@蕾蕾醒了没 ..."
-    返回 {"date": "2026.02.02", "no": "11306", "model": "蕾蕾醒了没"} 或 None
+    desc 样例：
+      "秀人网 2025.09.25 No.10804 娜比 蓝色泳衣 [58P]模特@娜比 ..."     → [XiuRen秀人网] 2025.09.25 No.10804 #娜比
+      "花漾 2025.09.25 VOL.646 王婉悠Queen 肉色短裙 [62P]模特@..."      → [Xiuren花漾] 2025.09.25 VOL.646 #王婉悠Queen
+    返回 {"label","date","num","model"} 或 None
     """
     r = network.safe_get(session, album["url"], retries=2)
     if not r:
@@ -404,20 +405,61 @@ def parse_canonical(session, album):
     soup = BeautifulSoup(r.text, "html.parser")
     meta = soup.find("meta", attrs={"name": "description"})
     desc = (meta.get("content") if meta else "") or ""
-    m = re.search(r"秀人网\s*(\d{4}\.\d{2}\.\d{2})\s*No\.?\s*(\d{3,6})\s*([^\s\[\(（]+)", desc)
+    m = re.match(r"\s*(\S{2,8})\s+(\d{4}\.\d{2}\.\d{2})\s+"
+                 r"((?:No|VOL)\.?\s*\d{2,6})\s+([^\s\[\(（]+)", desc, re.I)
     if not m:
         return None
-    return {"date": m.group(1), "no": m.group(2), "model": m.group(3).strip("@#")}
+    brand, date, num, model = m.group(1), m.group(2), m.group(3), m.group(4)
+    num = re.sub(r"\s+", "", num).replace("no.", "No.").replace("no", "No", 1)
+    if num.lower().startswith("vol"):
+        num = "VOL." + re.sub(r"\D", "", num)
+    label = "XiuRen秀人网" if brand in ("秀人网", "XiuRen") else f"Xiuren{brand}"
+    return {"label": label, "date": date, "num": num, "model": model.strip("@#")}
 
 
 def build_title(session, album, title):
-    """老帖格式优先：`[XiuRen秀人网] 2026.02.02 No.11306 #蕾蕾醒了没`；私购流出保持清洗后的标题。"""
+    """老帖格式优先：`[XiuRen秀人网] 2025.09.25 No.10804 #娜比`；私购流出保持清洗后的标题。"""
     if "私购流出" in (title or ""):
         return title, ""
     canon = parse_canonical(session, album)
     if canon:
-        return f"[XiuRen秀人网] {canon['date']} No.{canon['no']} #{canon['model']}", "canon"
+        return f"[{canon['label']}] {canon['date']} {canon['num']} #{canon['model']}", "canon"
     return title, ""
+
+
+def fetch_cover(album, image_urls):
+    """封面：优先官方海报（列表缩略图 /0.jpg，带 Referer 才给），失败退回第一张图。
+
+    海报会试多个 host（cdn20 / 图集实际所在 host），以及 图集页 / 站点首页 两种 Referer。
+    """
+    cands = []
+    cover = (album.get("cover") or "").strip()
+    if cover:
+        cands.append(cover)
+        m = re.search(r"/file/(\d{8})/(\d+)/", cover)
+        if m:
+            for host in ("cdn20", "p12", "p11", "cdn21"):
+                cands.append(f"https://{host}.mmdb.cc/file/{m.group(1)}/{m.group(2)}/0.jpg")
+    if image_urls:
+        m = re.search(r"(https://[^/]+)/file/(\d{8})/(\d+)/", image_urls[0])
+        if m:
+            host = m.group(1)
+            cands.append(f"{host}/file/{m.group(2)}/{m.group(3)}/0.jpg")
+            cands.append(f"https://cdn20.mmdb.cc/file/{m.group(2)}/{m.group(3)}/0.jpg")
+
+    seen = set()
+    for url in cands:
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        for referer in (album["url"], BASE_URL + "/"):
+            data, ctype = img_core.download_image(SESSION, url, referer=referer,
+                                                  validate=False, max_size_mb=20)
+            if data:
+                print(f"  🖼️ 封面=官方海报 {url[-46:]} (ref={referer.split('/')[-1] or '/'})")
+                return data, ctype
+    print(f"  ⚠️ 海报没拿到（试了 {len(seen)} 个地址），退回图集第一张")
+    return None, None
 
 
 def process_album(album, channels, seen, dry_run, fetch_cap=0):
@@ -465,20 +507,14 @@ def process_album(album, channels, seen, dry_run, fetch_cap=0):
         if tag_str:
             print(f"  🏷️ 标签: {tag_str}")
 
-    # 下载封面：优先用列表里的官方海报（带 XIUREN logo/编号/模特），失败再退回第一张图
+    # 下载封面：官方海报优先，多 host / 多 referer 兜底，最后退回图集第一张
     print("  📥 下载封面...")
-    cover_src = album.get("cover") or ""
-    cover_data = cover_type = None
-    if cover_src:
-        cover_data, cover_type = img_core.download_image(
-            SESSION, cover_src, referer=album["url"])
-        if cover_data:
-            print(f"  🖼️ 封面=官方海报 {cover_src[-40:]}")
+    cover_data, cover_type = fetch_cover(album, image_urls)
     if not cover_data:
         cover_data, cover_type = img_core.download_image(
             SESSION, image_urls[0], referer=album["url"])
         if cover_data:
-            print("  🖼️ 封面=图集第一张（没拿到海报）")
+            print("  🖼️ 封面=图集第一张")
     if not cover_data:
         print("  ⚠️ 封面下载失败，跳过该图集")
         return False
