@@ -59,6 +59,8 @@ jobs:
           HOT_PUBLIC_IMAGES: ${{ vars.HOT_PUBLIC_IMAGES }}
           HOT_PUBLIC_IMAGES_EH: ${{ vars.HOT_PUBLIC_IMAGES_EH }}
           VIP_MIRROR_PUBLIC: ${{ vars.VIP_MIRROR_PUBLIC }}
+          HOT_KEYWORDS_EH: ${{ vars.HOT_KEYWORDS_EH }}
+          VIP_ALWAYS_FULL: ${{ vars.VIP_ALWAYS_FULL }}
           AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}
           AGNES_MODEL: ${{ secrets.AGNES_MODEL }}
           AGNES_BASE_URL: ${{ secrets.AGNES_BASE_URL }}
@@ -84,5 +86,3 @@ jobs:
             git pull --rebase --autostash
             git push
           fi
-          HOT_KEYWORDS_EH: ${{ vars.HOT_KEYWORDS_EH }}
-          VIP_ALWAYS_FULL: ${{ vars.VIP_ALWAYS_FULL }}

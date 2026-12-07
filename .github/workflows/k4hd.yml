@@ -56,6 +56,10 @@ jobs:
           HOT_PUBLIC_IMAGES: ${{ vars.HOT_PUBLIC_IMAGES }}
           HOT_PUBLIC_IMAGES_4KHD: ${{ vars.HOT_PUBLIC_IMAGES_4KHD }}
           VIP_MIRROR_PUBLIC: ${{ vars.VIP_MIRROR_PUBLIC }}
+          BIG_SIZE_MB_4KHD: ${{ vars.BIG_SIZE_MB_4KHD }}
+          SERIES_MIN_4KHD: ${{ vars.SERIES_MIN_4KHD }}
+          HOT_KEYWORDS_4KHD: ${{ vars.HOT_KEYWORDS_4KHD }}
+          VIP_ALWAYS_FULL: ${{ vars.VIP_ALWAYS_FULL }}
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
           AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
           AI_MODEL: ${{ secrets.AI_MODEL }}
@@ -79,7 +83,3 @@ jobs:
             git pull --rebase --autostash
             git push
           fi
-          BIG_SIZE_MB_4KHD: ${{ vars.BIG_SIZE_MB_4KHD }}
-          SERIES_MIN_4KHD: ${{ vars.SERIES_MIN_4KHD }}
-          HOT_KEYWORDS_4KHD: ${{ vars.HOT_KEYWORDS_4KHD }}
-          VIP_ALWAYS_FULL: ${{ vars.VIP_ALWAYS_FULL }}
