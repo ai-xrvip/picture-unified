@@ -568,7 +568,7 @@ def series_key(title):
 
 
 def process_post(title, post_url, cover_url_from_list, channels, chan_seen, dry_run,
-                 popular=None, series_counts=None, list_views=0):
+                 popular=None, series_counts=None, list_views=0, hot_cutoff=0):
     """处理单个帖子：按会员分级规则决定「进不进会员群 / 公开放几张」。"""
     clean_t = clean_title(title) or title.strip()
     print(f"\n📥 {clean_t[:60]}")
@@ -583,7 +583,8 @@ def process_post(title, post_url, cover_url_from_list, channels, chan_seen, dry_
     is_hot = normalize_url(post_url) in (popular or set())
     series_count = (series_counts or {}).get(series_key(title), 1)
     targets, flags = member.plan(channels, image_total, views, hot=is_hot, title=clean_t,
-                                 size_mb=size_mb, series_count=series_count, source="4khd")
+                                 size_mb=size_mb, series_count=series_count, source="4khd",
+                                 hot_cutoff=hot_cutoff)
     force_mirror = flags["vip_only"] and member.rules("4khd")["public_mirror_always"]
     targets = [(ch, n) for ch, n in targets
                if chan_seen.missing(ch, post_url)
@@ -694,6 +695,10 @@ def run(args):
     for p in posts:
         k = series_key(p["title"])
         series_counts[k] = series_counts.get(k, 0) + 1
+    hot_cutoff = member.top_fraction_cutoff([p.get("views", 0) for p in posts],
+                                            member.rules("4khd")["top_fraction"])
+    print(f"  📈 本次 {len(posts)} 条，热度取前 1/{member.rules('4khd')['top_fraction'] or 1}"
+          f" → 门槛 {hot_cutoff}（0=不启用）")
     top = sorted(series_counts.items(), key=lambda x: -x[1])[:3]
     print("  🔁 连推系列 top3:", "，".join(f"{k}×{v}" for k, v in top) or "-")
     new_posts = [p for p in posts
@@ -708,7 +713,7 @@ def run(args):
     for i, p in enumerate(new_posts, 1):
         ok = process_post(p["title"], p["url"], p.get("cover_url", ""),
                           channels, chan_seen, args.dry_run, popular, series_counts,
-                          p.get("views", 0))
+                          p.get("views", 0), hot_cutoff)
         if ok:
             success += 1
         else:

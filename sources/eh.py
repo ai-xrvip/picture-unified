@@ -381,6 +381,18 @@ def run(args):
     session = network.new_session(HEADERS, build_cookies())
     galleries = get_galleries(session)
 
+    # 先把本轮所有新图集的收藏数抓出来 → 算「前 1/N」门槛；发送顺序仍是原来的（旧→新）
+    metas = {}
+    for g in galleries:
+        uid = f"{g['gid']}_{g['token']}"
+        if all(not chan_seen.missing(ch, uid) for ch in channels):
+            continue
+        metas[uid] = parse_gallery_meta(session, g["url"])
+    favs = [m["favs"] for m in metas.values()]
+    hot_cutoff = member.top_fraction_cutoff(favs, member.rules("eh")["top_fraction"])
+    print(f"  📈 本轮 {len(favs)} 套，收藏取前 1/{member.rules('eh')['top_fraction'] or 1}"
+          f" → 门槛 {hot_cutoff}（0=不启用）")
+
     processed = 0
     for g in galleries:
         uid = f"{g['gid']}_{g['token']}"
@@ -390,11 +402,12 @@ def run(args):
 
         print(f"\n处理: {g['title']}")
 
-        meta = parse_gallery_meta(session, g["url"])
+        meta = metas.get(uid) or parse_gallery_meta(session, g["url"])
         urls = get_all_image_urls(session, g["url"])
         image_total = max(meta["pages"], len(urls))
         targets, flags = member.plan(channels, image_total, meta["favs"],
-                                     title=g["title"], source="eh")
+                                     title=g["title"], source="eh",
+                                     hot_cutoff=hot_cutoff)
         force_mirror = flags["vip_only"] and member.rules("eh")["public_mirror_always"]
         targets = [(ch, n) for ch, n in targets
                    if chan_seen.missing(ch, uid)
