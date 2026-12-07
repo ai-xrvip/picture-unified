@@ -48,9 +48,13 @@ jobs:
           TG_CHAT_ID_4KHD_VIP: ${{ secrets.TG_CHAT_ID_4KHD_VIP }}
           VIP_LINK_4KHD: ${{ secrets.VIP_LINK_4KHD }}
           BIG_IMAGES_THRESHOLD: ${{ vars.BIG_IMAGES_THRESHOLD }}
+          BIG_IMAGES_THRESHOLD_4KHD: ${{ vars.BIG_IMAGES_THRESHOLD_4KHD }}
           HOT_VIEW_THRESHOLD: ${{ vars.HOT_VIEW_THRESHOLD }}
+          HOT_VIEW_THRESHOLD_4KHD: ${{ vars.HOT_VIEW_THRESHOLD_4KHD }}
           BIG_PUBLIC_IMAGES: ${{ vars.BIG_PUBLIC_IMAGES }}
+          BIG_PUBLIC_IMAGES_4KHD: ${{ vars.BIG_PUBLIC_IMAGES_4KHD }}
           HOT_PUBLIC_IMAGES: ${{ vars.HOT_PUBLIC_IMAGES }}
+          HOT_PUBLIC_IMAGES_4KHD: ${{ vars.HOT_PUBLIC_IMAGES_4KHD }}
           VIP_MIRROR_PUBLIC: ${{ vars.VIP_MIRROR_PUBLIC }}
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
           AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
@@ -75,3 +79,7 @@ jobs:
             git pull --rebase --autostash
             git push
           fi
+          BIG_SIZE_MB_4KHD: ${{ vars.BIG_SIZE_MB_4KHD }}
+          SERIES_MIN_4KHD: ${{ vars.SERIES_MIN_4KHD }}
+          HOT_KEYWORDS_4KHD: ${{ vars.HOT_KEYWORDS_4KHD }}
+          VIP_ALWAYS_FULL: ${{ vars.VIP_ALWAYS_FULL }}
