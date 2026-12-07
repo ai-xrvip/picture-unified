@@ -56,6 +56,7 @@ jobs:
           HOT_PUBLIC_IMAGES: ${{ vars.HOT_PUBLIC_IMAGES }}
           HOT_PUBLIC_IMAGES_4KHD: ${{ vars.HOT_PUBLIC_IMAGES_4KHD }}
           VIP_MIRROR_PUBLIC: ${{ vars.VIP_MIRROR_PUBLIC }}
+          PUBLIC_MIRROR_ALWAYS: ${{ vars.PUBLIC_MIRROR_ALWAYS }}
           BIG_SIZE_MB_4KHD: ${{ vars.BIG_SIZE_MB_4KHD }}
           SERIES_MIN_4KHD: ${{ vars.SERIES_MIN_4KHD }}
           HOT_KEYWORDS_4KHD: ${{ vars.HOT_KEYWORDS_4KHD }}

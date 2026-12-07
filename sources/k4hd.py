@@ -584,7 +584,10 @@ def process_post(title, post_url, cover_url_from_list, channels, chan_seen, dry_
     series_count = (series_counts or {}).get(series_key(title), 1)
     targets, flags = member.plan(channels, image_total, views, hot=is_hot, title=clean_t,
                                  size_mb=size_mb, series_count=series_count, source="4khd")
-    targets = [(ch, n) for ch, n in targets if chan_seen.missing(ch, post_url)]
+    force_mirror = flags["vip_only"] and member.rules("4khd")["public_mirror_always"]
+    targets = [(ch, n) for ch, n in targets
+               if chan_seen.missing(ch, post_url)
+               or (force_mirror and ch.get("role") != "vip")]
     print(f"  📊 张数 {image_total}｜浏览 {views}｜体积 {size_mb or '-'}MB"
           f"｜popular {'是' if is_hot else '否'}｜同系列 {series_count} 次 → {member.describe(flags)}")
     if not targets:

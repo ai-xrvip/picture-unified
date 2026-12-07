@@ -59,6 +59,7 @@ jobs:
           HOT_PUBLIC_IMAGES: ${{ vars.HOT_PUBLIC_IMAGES }}
           HOT_PUBLIC_IMAGES_EH: ${{ vars.HOT_PUBLIC_IMAGES_EH }}
           VIP_MIRROR_PUBLIC: ${{ vars.VIP_MIRROR_PUBLIC }}
+          PUBLIC_MIRROR_ALWAYS: ${{ vars.PUBLIC_MIRROR_ALWAYS }}
           HOT_KEYWORDS_EH: ${{ vars.HOT_KEYWORDS_EH }}
           VIP_ALWAYS_FULL: ${{ vars.VIP_ALWAYS_FULL }}
           AGNES_API_KEY: ${{ secrets.AGNES_API_KEY }}

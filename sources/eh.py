@@ -395,7 +395,10 @@ def run(args):
         image_total = max(meta["pages"], len(urls))
         targets, flags = member.plan(channels, image_total, meta["favs"],
                                      title=g["title"], source="eh")
-        targets = [(ch, n) for ch, n in targets if chan_seen.missing(ch, uid)]
+        force_mirror = flags["vip_only"] and member.rules("eh")["public_mirror_always"]
+        targets = [(ch, n) for ch, n in targets
+                   if chan_seen.missing(ch, uid)
+                   or (force_mirror and ch.get("role") != "vip")]
         print(f"  📊 张数 {image_total}｜收藏 {meta['favs']} → {member.describe(flags)}")
 
         if not targets:

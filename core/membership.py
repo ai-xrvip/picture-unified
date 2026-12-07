@@ -60,6 +60,8 @@ def rules(source=""):
         "big_size_mb": int(_rule(source, "BIG_SIZE_MB", 0)),
         # 最近列表里同一 coser/系列出现 ≥ N 次 → 站方在连推，视为热门
         "series_min": int(_rule(source, "SERIES_MIN", 0)),
+        # 1 = 命中会员群的图集，公开频道即使"以前发过"也补一条预览（默认 0 跳过）
+        "public_mirror_always": cfg.getenv("PUBLIC_MIRROR_ALWAYS", "0") == "1",
     }
 
 
