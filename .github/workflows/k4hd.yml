@@ -2,7 +2,7 @@ name: crawl-k4hd
 
 on:
   schedule:
-    - cron: "0 4 * * *"   # 每天 UTC 04:00 = 北京 12:00（中午）
+    - cron: "0 0,12 * * *"   # UTC 00:00 / 12:00 = 北京 08:00 / 20:00（每天两次）
   workflow_dispatch:
     inputs:
       limit:
@@ -24,6 +24,7 @@ permissions:
 jobs:
   k4hd:
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
       - name: Checkout
         uses: actions/checkout@v4
