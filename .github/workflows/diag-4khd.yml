@@ -1,0 +1,55 @@
+name: diag-4khd
+on:
+  workflow_dispatch: {}
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libjpeg-turbo-progs curl jq
+
+      - name: jpegtran
+        run: |
+          which jpegtran && jpegtran -version 2>&1 | head -2 || echo "NO JPEGTRAN"
+
+      - name: REST 总类
+        run: |
+          curl -sS -o /tmp/posts.json -w "http=%{http_code} time=%{time_total}s size=%{size_download}\n" \
+            -A "Mozilla/5.0" "https://www.4khd.com/wp-json/wp/v2/posts?per_page=100"
+          python3 - <<'PY'
+          import json
+          try:
+              d = json.load(open('/tmp/posts.json'))
+              print('条数', len(d), '| views 字段', 'views' in d[0], '| 首条', d[0]['date'], d[0].get('views'))
+          except Exception as e:
+              print('解析失败', e, open('/tmp/posts.json','rb').read()[:200])
+          PY
+
+      - name: 详情页 + 图片
+        run: |
+          URL=$(python3 -c "import json;print(json.load(open('/tmp/posts.json'))[0]['link'])")
+          echo "detail=$URL"
+          curl -sS -o /tmp/post.html -w "detail_http=%{http_code} time=%{time_total}s size=%{size_download}\n" -A "Mozilla/5.0" "$URL"
+          IMG=$(grep -oE 'https://[a-z0-9.]*4khd\.com/[^"'"'"' ]+\.(jpg|png|webp)' /tmp/post.html | head -1)
+          echo "img=$IMG"
+          if [ -n "$IMG" ]; then
+            curl -sS -o /tmp/a.jpg -w "img_http=%{http_code} time=%{time_total}s size=%{size_download}\n" -A "Mozilla/5.0" -e "$URL" "$IMG"
+          else
+            echo "未提取到图片 URL"
+          fi
+
+      - name: pixhost 上传
+        run: |
+          python3 - <<'PY'
+          import time, requests
+          data = open('/tmp/a.jpg','rb').read() if __import__('os').path.exists('/tmp/a.jpg') else b''
+          print('测试图大小', len(data)//1024, 'KB')
+          if not data:
+              raise SystemExit('没有图，跳过')
+          t = time.time()
+          r = requests.post('https://api.pixhost.to/images', data={'content_type':'1'},
+                            files={'img': ('a.jpg', data, 'image/jpeg')}, timeout=120)
+          print('pixhost', r.status_code, f'{time.time()-t:.1f}s', r.text[:120])
+          PY
