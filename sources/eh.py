@@ -4,6 +4,7 @@
 Telegraph 页面(页尾推广) → AI 中文标题+标签 → 封面发频道。
 状态：state/eh_seen.json（uid = gid_token）
 """
+import html as html_mod
 import json
 import os
 import re
@@ -208,8 +209,8 @@ def get_galleries(session):
     galleries = []
     seen_urls = set()
 
+    url = COSPLAY_URL
     for page in range(LIST_PAGES):
-        url = COSPLAY_URL if page == 0 else f"{COSPLAY_URL}&page={page}"
         print(f"  📄 列表第{page+1}页: {url}")
         r = network.safe_get(session, url, retries=2)
         if not r:
@@ -247,6 +248,14 @@ def get_galleries(session):
                 "title": title,
             })
 
+        # e-hentai 的分页是游标：#unext 里的 next=<gid>
+        next_href = None
+        nxt = soup.select_one("#unext")
+        if nxt and nxt.get("href"):
+            next_href = nxt["href"].replace("&amp;", "&")
+        if not next_href:
+            break
+        url = next_href
         time.sleep(1)
 
     galleries.reverse()
@@ -357,6 +366,20 @@ def download_and_upload_all(session, urls):
 
 # ========= 主流程 =========
 
+
+def build_caption(zh_title, orig_title, tag_str, telegraph_url):
+    """文案：中文标题 / 原标题（仅当标题被翻译过）/ 标签 / 链接。"""
+    def norm(s):
+        return re.sub(r"[\s\W_]+", "", (s or "")).lower()
+
+    lines = [f"<b>{html_mod.escape(zh_title, quote=False)}</b>"]
+    if orig_title and norm(orig_title) != norm(zh_title):
+        lines.append(html_mod.escape(orig_title, quote=False))   # 原标题单独一行
+    if tag_str:
+        lines.append(tag_str)
+    return "\n".join(lines) + f"\n\n<a href='{telegraph_url}'>👉 点击查看图集/View Photo Gallery</a>"
+
+
 def run(args):
     if not TELEGRAPH_TOKEN and not args.dry_run:
         print("❌ 未配置 TELEGRAPH_TOKEN，退出")
@@ -389,9 +412,10 @@ def run(args):
             continue
         metas[uid] = parse_gallery_meta(session, g["url"])
     favs = [m["favs"] for m in metas.values()]
-    hot_cutoff = member.top_fraction_cutoff(favs, member.rules("eh")["top_fraction"])
-    print(f"  📈 本轮 {len(favs)} 套，收藏取前 1/{member.rules('eh')['top_fraction'] or 1}"
-          f" → 门槛 {hot_cutoff}（0=不启用）")
+    _r = member.rules("eh")
+    hot_cutoff = member.top_fraction_cutoff(favs, _r["top_num"], _r["top_den"])
+    print(f"  📈 本轮新 {len(favs)} 套，收藏取前 {_r['top_num']}/{_r['top_den']}"
+          f" → 门槛 {hot_cutoff}（下限 {_r['view_floor']}）")
 
     processed = 0
     for g in galleries:
@@ -407,11 +431,10 @@ def run(args):
         image_total = max(meta["pages"], len(urls))
         targets, flags = member.plan(channels, image_total, meta["favs"],
                                      title=g["title"], source="eh",
-                                     hot_cutoff=hot_cutoff)
-        force_mirror = flags["vip_only"] and member.rules("eh")["public_mirror_always"]
-        targets = [(ch, n) for ch, n in targets
-                   if chan_seen.missing(ch, uid)
-                   or (force_mirror and ch.get("role") != "vip")]
+                                     hot_cutoff=hot_cutoff,
+                                     view_floor=member.rules("eh")["view_floor"])
+        # 只发"该频道还没发过的"，避免公开频道重复
+        targets = [(ch, n) for ch, n in targets if chan_seen.missing(ch, uid)]
         print(f"  📊 张数 {image_total}｜收藏 {meta['favs']} → {member.describe(flags)}")
 
         if not targets:
@@ -466,11 +489,7 @@ def run(args):
                 print(f"  ⚠️ [{ch['chat_id']}] Telegraph 页面创建失败，跳过该频道")
                 continue
 
-            caption = (
-                f"<b>{zh_title}</b>\n"
-                f"{tags}\n\n"
-                f"<a href='{telegraph_url}'>👉 点击查看图集/View Photo Gallery</a>"
-            )
+            caption = build_caption(zh_title, g["title"], tags, telegraph_url)
             ok = tg_send.send_photo(BOT_TOKEN, ch["chat_id"], BytesIO(cover), "image/jpeg", caption)
             if ok:
                 chan_seen.add(ch, uid)

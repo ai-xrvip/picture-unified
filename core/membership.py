@@ -63,7 +63,9 @@ def rules(source=""):
         # 1 = 命中会员群的图集，公开频道即使"以前发过"也补一条预览（默认 0 跳过）
         "public_mirror_always": cfg.getenv("PUBLIC_MIRROR_ALWAYS", "0") == "1",
         # 每次抓取按热度取前 1/N 进会员群（1/N，向下取整）；0 = 关闭，改用固定 HOT_VIEW_THRESHOLD
-        "top_fraction": int(_rule(source, "VIP_TOP_FRACTION", 3)),
+        "top_num": int(_rule(source, "VIP_TOP_NUM", 1)),
+        "top_den": int(_rule(source, "VIP_TOP_DEN", 2)),   # 默认 1/2
+        "view_floor": int(_rule(source, "VIP_VIEW_FLOOR", 0)),
     }
 
 
@@ -84,24 +86,24 @@ def parse_title_meta(title):
     return size_mb, photos
 
 
-def top_fraction_cutoff(values, denom=3):
-    """按热度取前 1/denom 的门槛值（向下取整）。denom<=1 或样本不足返回 0（=不启用）。"""
+def top_fraction_cutoff(values, num=1, den=3):
+    """按热度取前 num/den 的门槛值（向下取整）。返回 0 表示不启用。"""
     try:
-        denom = int(denom)
+        num, den = int(num), int(den)
     except (TypeError, ValueError):
         return 0
-    if denom <= 1:
+    if num <= 0 or den <= 0 or num >= den:
         return 0
     vals = sorted((v for v in values if isinstance(v, (int, float)) and v > 0), reverse=True)
     if not vals:
         return 0
-    k = len(vals) // denom          # 向下取整：12 条 → 前 4 条
+    k = len(vals) * num // den
     if k <= 0:
         return 0
-    return int(vals[k - 1])         # 第 k 高的热度就是门槛
+    return int(vals[k - 1])
 
 
-def classify(image_count, views=0, hot=False, title="", size_mb=0, series_count=0, r=None, hot_cutoff=0):
+def classify(image_count, views=0, hot=False, title="", size_mb=0, series_count=0, r=None, hot_cutoff=0, view_floor=0):
     """判断这一套是不是「会员专属」。
 
     image_count: 总张数
@@ -113,7 +115,11 @@ def classify(image_count, views=0, hot=False, title="", size_mb=0, series_count=
     """
     r = r or rules()
     big = bool(r["big_images"]) and image_count > r["big_images"]
-    hot_by_views = (views >= hot_cutoff) if hot_cutoff else (bool(r["hot_views"]) and views >= r["hot_views"])
+    if hot_cutoff:
+        need = max(int(hot_cutoff), int(view_floor or 0))
+        hot_by_views = views >= need
+    else:
+        hot_by_views = bool(r["hot_views"]) and views >= r["hot_views"]
     low_title = (title or "").lower()
     hot_kw = next((k for k in r["hot_keywords"] if k in low_title), "")
     hot_size = bool(r["big_size_mb"]) and size_mb >= r["big_size_mb"]
@@ -151,14 +157,14 @@ def public_count(channel_max, flags, r=None):
     return min(base, cap) if base else cap
 
 
-def plan(channels, image_count, views=0, hot=False, title="", size_mb=0, series_count=0, source="", hot_cutoff=0):
+def plan(channels, image_count, views=0, hot=False, title="", size_mb=0, series_count=0, source="", hot_cutoff=0, view_floor=0):
     """返回 ([(channel, count)], flags)；count=0 表示该频道发全量。
 
     命中（热门 / 大图集 / 大体积 / 连推系列）→ 会员群全量 + 公开频道截断
     没命中                                  → 公开频道全量（跟改造前一模一样）
     """
     r = rules(source)
-    flags = classify(image_count, views, hot, title, size_mb, series_count, r, hot_cutoff)
+    flags = classify(image_count, views, hot, title, size_mb, series_count, r, hot_cutoff, view_floor)
     out = []
     for ch in channels:
         if ch.get("role") == "vip":

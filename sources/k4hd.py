@@ -1,6 +1,8 @@
 import json
 import os
+import shutil
 import re
+import subprocess
 import sys
 import time
 from io import BytesIO
@@ -36,14 +38,18 @@ AI_MODEL = (cfg.getenv("AI_MODEL") or cfg.getenv("AGNES_MODEL")
 TELEGRAPH_TOKEN = cfg.getenv("TELEGRAPH_TOKEN")
 
 # ── 常量 ──────────────────────────────────────────────────
-MAX_PAGES = 10
+MAX_PAGES = int(cfg.getenv("IMAGE_PAGES", "20"))   # 每页 20 张 → 最多 400 张
 MIN_CAT_PAGES = 5
 MAX_IMAGES = 9999
-MAX_UPLOAD_IMAGES = int(cfg.getenv("MAX_UPLOAD_IMAGES", "9999"))  # 单帖最多上传 pixhost 的张数（可 env 覆盖）
-PIXHOST_UPLOAD = cfg.getenv("PIXHOST_UPLOAD", "0") == "1"  # 1=逐张上传 pixhost（慢）；默认 0=Telegraph 直嵌原图（快）
+MAX_UPLOAD_IMAGES = int(cfg.getenv("MAX_UPLOAD_IMAGES", "400"))  # 单帖最多上传 pixhost 的张数（可 env 覆盖）
+PIXHOST_UPLOAD = cfg.getenv("PIXHOST_UPLOAD", "1") != "0"  # 默认 1=下载→裁 2.5%→pixhost 上传（去水印）
 UPLOAD_INTERVAL = int(cfg.getenv("PIXHOST_INTERVAL", "1"))  # pixhost 每张上传间隔（秒）
 BASE_URL = "https://www.4khd.com/"
-CROP_RATIO = 0.015   # 四边各裁 1.5%
+REST_POSTS = "https://www.4khd.com/wp-json/wp/v2/posts"
+REST_PAGES = int(cfg.getenv("REST_PAGES", "1"))   # 总类页数，每页 100 条
+CROP_RATIO = float(cfg.getenv("CROP_RATIO", "0.015"))   # 四边各裁 1.5%
+CROP_QUALITY = int(cfg.getenv("CROP_QUALITY", "95"))     # 没有 jpegtran 时的兜底质量
+JPEGTRAN = shutil.which("jpegtran")
 TG_CAPTION_MAX = 1024
 
 ALL_CATEGORIES = [
@@ -370,6 +376,41 @@ def parse_item_views(art):
     return int(m.group(1).replace(",", "")) if m else 0
 
 
+
+def get_posts_rest(pages=None):
+    """总类列表（REST）：一次性拿全部分类的帖子，带 date / link / views / 封面。
+
+    每页 100 条 ≈ 2.5 天，比 HTML 列表（12 条/页、第 3 页起重复）宽得多。
+    """
+    import html as _html
+    pages = pages or REST_PAGES
+    out = []
+    for page in range(1, pages + 1):
+        url = f"{REST_POSTS}?per_page=100&page={page}"
+        r = network.safe_get(SESSION, url, retries=2)
+        if not r:
+            print(f"  ⚠️ REST 第 {page} 页失败")
+            continue
+        try:
+            data = r.json()
+        except Exception as e:
+            print(f"  ⚠️ REST 解析失败: {e}")
+            continue
+        for p in data:
+            out.append({
+                "title": _html.unescape(re.sub(r"<[^>]+>", "", p.get("title", {}).get("rendered", ""))),
+                "url": p.get("link", ""),
+                "cover_url": "",   # REST 的 featured 是全站默认图，不可用
+                "views": int(p.get("views") or 0),
+                "date": p.get("date", ""),
+            })
+        print(f"  📄 REST 第 {page} 页：{len(data)} 条，累计 {len(out)}")
+        time.sleep(0.3)
+    out.sort(key=lambda x: x.get("date", ""))     # 旧 → 新，保持发送顺序
+    print(f"  📋 总类共 {len(out)} 条（{out[0]['date'][:10] if out else '-'} → {out[-1]['date'][:10] if out else '-'}）")
+    return out
+
+
 def get_new_posts_from_pages(pages, min_pages=MIN_CAT_PAGES):
     all_categorized_posts = []
     global_seen_urls = set()
@@ -528,6 +569,72 @@ def build_caption(clean_t, tag_str, telegraph_url):
     return f"<b>{truncated_title}</b>{link_part}"
 
 
+
+def crop_lossless(data, ratio=None):
+    """四边裁剪。优先用 jpegtran 做 DCT 无损裁剪（不重编码）；没有就 PIL 重编码（复用原量化表）。
+
+    返回 (BytesIO, 说明串)。
+    """
+    ratio = CROP_RATIO if ratio is None else ratio
+    raw = data.getvalue() if hasattr(data, "getvalue") else data
+    if ratio <= 0:
+        return BytesIO(raw), "未裁剪"
+    try:
+        from PIL import Image as _Img
+        with _Img.open(BytesIO(raw)) as _im:
+            w, h = _im.size
+    except Exception:
+        return BytesIO(raw), "无法解析，未裁剪"
+    dx, dy = int(w * ratio), int(h * ratio)
+    cw, ch = w - 2 * dx, h - 2 * dy
+    if cw <= 8 or ch <= 8:
+        return BytesIO(raw), "太小，未裁剪"
+
+    if JPEGTRAN:
+        import tempfile
+        # 先试系统临时目录；某些环境（沙箱/权限）不允许写入，就退回当前目录
+        for base in (None, os.path.join(os.getcwd(), ".jpegtran_tmp")):
+            if base:
+                os.makedirs(base, exist_ok=True)
+            tmpdir = tempfile.mkdtemp(dir=base) if base else tempfile.mkdtemp()
+            tmpin = os.path.join(tmpdir, "in.jpg")
+            tmpout = os.path.join(tmpdir, "out.jpg")
+            try:
+                with open(tmpin, "wb") as fi:
+                    fi.write(raw)
+                cmd = [JPEGTRAN, "-crop", f"{cw}x{ch}+{dx}+{dy}", "-copy", "all",
+                       "-optimize", "-outfile", tmpout, tmpin]
+                r = subprocess.run(cmd, capture_output=True, timeout=25)
+                if r.returncode == 0 and os.path.exists(tmpout):
+                    out = open(tmpout, "rb").read()
+                    if len(out) > 2000 and out[:2] == b"\xff\xd8":
+                        return BytesIO(out), f"jpegtran 无损 {len(out)//1024}KB"
+            except Exception:
+                pass
+            finally:
+                try:
+                    import shutil as _sh
+                    _sh.rmtree(tmpdir, ignore_errors=True)
+                except Exception:
+                    pass
+
+    try:
+        from PIL import Image as _Img2
+        with _Img2.open(BytesIO(raw)) as im2:
+            qt = im2.quantization
+            out = im2.crop((dx, dy, dx + cw, dy + ch)).convert("RGB")
+            buf = BytesIO()
+            kw = {"format": "JPEG", "quality": CROP_QUALITY, "subsampling": 0}
+            if qt:
+                kw = {"format": "JPEG", "qtables": qt, "subsampling": 2}
+            out.save(buf, **kw)
+            buf.seek(0)
+            return buf, f"PIL 重编码 {len(buf.getvalue())//1024}KB"
+    except Exception as e:
+        print(f"  ⚠️ 裁剪失败（{e}），用原图")
+        return BytesIO(raw), "裁剪失败，用原图"
+
+
 def download_crop_upload_all(session, urls, referer):
     """逐张下载 → 四边各裁 1.5% → pixhost 上传 → 释放内存（借鉴 eh 图床方案）。
 
@@ -535,7 +642,8 @@ def download_crop_upload_all(session, urls, referer):
     """
     hosted = []
     total = min(len(urls), MAX_UPLOAD_IMAGES)
-    print(f"  ☁️ 逐张下载→裁剪1.5%→pixhost 上传（共 {total} 张，上限 {MAX_UPLOAD_IMAGES}）")
+    print(f"  ☁️ 逐张下载→裁剪 {CROP_RATIO*100:.1f}%→pixhost 上传（共 {total} 张，上限 {MAX_UPLOAD_IMAGES}，"
+          f"jpegtran={'有' if JPEGTRAN else '无'}）")
     for i, url in enumerate(urls[:total], 1):
         raw = img_core.download_image(
             session, url, referer=referer, max_size_mb=50, retries=2,
@@ -544,13 +652,13 @@ def download_crop_upload_all(session, urls, referer):
             print(f"  ⚠️ [{i}/{total}] 下载失败，跳过")
             continue
         data, _ctype = raw
-        cropped = img_core.crop_image(data, CROP_RATIO)
+        cropped, how = crop_lossless(data)
         cropped.seek(0)
         img_url = up_core.upload_pixhost(cropped.read())
         del data
         if img_url:
             hosted.append(img_url)
-            print(f"  ✅ [{i}/{total}] 裁剪+上传成功")
+            print(f"  ✅ [{i}/{total}] {how} → 上传成功")
         else:
             print(f"  ⚠️ [{i}/{total}] pixhost 上传失败，跳过")
         time.sleep(UPLOAD_INTERVAL)
@@ -563,8 +671,13 @@ def series_key(title):
     '一只熊仔吗  艾雅法拉泳装[156MB-28photos]' → '一只熊仔吗'
     """
     t = (title or "").strip()
-    head = re.split(r"\s*[–—\-]\s*|\s{2,}|\[", t)[0]
-    return head.strip().lower()[:24]
+    head = re.split(r"\s*[–—\-]\s*|\s{2,}|\[", t)[0].strip()
+    if not head:                      # 形如 "[OtherXXX] xxx[123MB-40photos]"：取第一个 ] 之后那段
+        body = re.sub(r"^[\[\]\s]+", "", t)
+        parts = body.split("]")
+        body = parts[1] if len(parts) > 1 else body
+        head = re.split(r"\s{2,}|\s*[–—\-]\s*", body.strip())[0]
+    return head.strip(' []').lower()[:24]
 
 
 def process_post(title, post_url, cover_url_from_list, channels, chan_seen, dry_run,
@@ -577,6 +690,8 @@ def process_post(title, post_url, cover_url_from_list, channels, chan_seen, dry_
     if not urls:
         print("  ❌ 无图片")
         return False
+    if not cover_url_from_list:
+        cover_url_from_list = urls[0]      # 没列表封面就用第一张图当封面
     size_mb, declared = member.parse_title_meta(title)
     image_total = max(len(urls), declared)
     views = list_views or parse_post_views(post_url)
@@ -584,11 +699,10 @@ def process_post(title, post_url, cover_url_from_list, channels, chan_seen, dry_
     series_count = (series_counts or {}).get(series_key(title), 1)
     targets, flags = member.plan(channels, image_total, views, hot=is_hot, title=clean_t,
                                  size_mb=size_mb, series_count=series_count, source="4khd",
-                                 hot_cutoff=hot_cutoff)
-    force_mirror = flags["vip_only"] and member.rules("4khd")["public_mirror_always"]
-    targets = [(ch, n) for ch, n in targets
-               if chan_seen.missing(ch, post_url)
-               or (force_mirror and ch.get("role") != "vip")]
+                                 hot_cutoff=hot_cutoff,
+                                 view_floor=member.rules("4khd")["view_floor"])
+    # 只发"该频道还没发过的"：修掉同一图集在公开频道被重复补预览的问题
+    targets = [(ch, n) for ch, n in targets if chan_seen.missing(ch, post_url)]
     print(f"  📊 张数 {image_total}｜浏览 {views}｜体积 {size_mb or '-'}MB"
           f"｜popular {'是' if is_hot else '否'}｜同系列 {series_count} 次 → {member.describe(flags)}")
     if not targets:
@@ -618,15 +732,21 @@ def process_post(title, post_url, cover_url_from_list, channels, chan_seen, dry_
         page_urls_all = urls
 
     cover_item = None
-    if cover_url_from_list:
-        print(f"  📸 下载列表封面: {cover_url_from_list[:80]}")
+    # 优先：直接用第一张已裁剪+上传的图当封面（干净、少一次下载、不会因原图 403 而整帖失败）
+    if page_urls_all:
+        src = page_urls_all[0]
+        raw = img_core.download_image(SESSION, src, max_size_mb=50, retries=2, validate=False)
+        if raw[0]:
+            cover_item = (raw[0], raw[1])
+            print(f"  📸 封面=第 1 张已裁剪图: {src[-40:]}")
+    if not cover_item and cover_url_from_list:
+        print(f"  📸 回退下载列表封面: {cover_url_from_list[:80]}")
         raw = img_core.download_image(
             SESSION, cover_url_from_list, referer=post_url,
             max_size_mb=50, retries=2, validate=False,
         )
         if raw[0]:
-            data, ctype = raw
-            cover_item = (img_core.crop_image(data), ctype)
+            cover_item = crop_lossless(raw[0])
     if not cover_item:
         print("  ❌ 封面获取失败")
         return False
@@ -689,16 +809,20 @@ def run(args):
             cache_file=os.path.join(args.state_dir, "4khd_telegraph.token"),
         )
 
-    posts = get_new_posts_from_pages(ALL_CATEGORIES, MIN_CAT_PAGES)
+    posts = get_posts_rest()
     popular = get_popular_urls()
     series_counts = {}
     for p in posts:
         k = series_key(p["title"])
-        series_counts[k] = series_counts.get(k, 0) + 1
-    hot_cutoff = member.top_fraction_cutoff([p.get("views", 0) for p in posts],
-                                            member.rules("4khd")["top_fraction"])
-    print(f"  📈 本次 {len(posts)} 条，热度取前 1/{member.rules('4khd')['top_fraction'] or 1}"
-          f" → 门槛 {hot_cutoff}（0=不启用）")
+        if k:
+            series_counts[k] = series_counts.get(k, 0) + 1
+    _r = member.rules("4khd")
+    new_for_cut = [p for p in posts if any(chan_seen.missing(ch, p["url"]) for ch in channels)]
+    hot_cutoff = member.top_fraction_cutoff([p.get("views", 0) for p in new_for_cut],
+                                            _r["top_num"], _r["top_den"])
+    print(f"  📈 总类 {len(posts)} 条，本轮新 {len(new_for_cut)} 条，"
+          f"取前 {_r['top_num']}/{_r['top_den']} → 门槛 {hot_cutoff}"
+          f"（下限 {_r['view_floor']}）")
     top = sorted(series_counts.items(), key=lambda x: -x[1])[:3]
     print("  🔁 连推系列 top3:", "，".join(f"{k}×{v}" for k, v in top) or "-")
     new_posts = [p for p in posts

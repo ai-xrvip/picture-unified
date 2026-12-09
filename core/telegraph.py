@@ -1,4 +1,5 @@
 """统一 Telegraph 页面创建。"""
+import json
 import os
 
 import requests
@@ -22,7 +23,15 @@ def create_page(token, title, image_urls, author_name="Picture Bot",
     if not image_urls:
         return None
 
-    children = [{"tag": "img", "attrs": {"src": url}} for url in image_urls]
+    # Telegraph 的 content 上限约 64KB，超了直接 CONTENT_TOO_BIG（整页建不出来）
+    cap_kb = int(os.getenv("TELEGRAPH_CONTENT_KB", "58"))
+    children = []
+    for url in image_urls:
+        trial = children + [{"tag": "img", "attrs": {"src": url}}]
+        if cap_kb and len(json.dumps(trial, ensure_ascii=False).encode()) > cap_kb * 1024:
+            print(f"  ✂️ Telegraph 内容将超 {cap_kb}KB，本页只放前 {len(children)} 张")
+            break
+        children = trial
     if footer == "promo":
         children.append({"tag": "img", "attrs": {"src": PROMO_IMG}})
         children.append({

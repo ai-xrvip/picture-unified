@@ -1,10 +1,12 @@
 """统一图床层：pixhost 上传（eh/xrw 原逻辑合并）。"""
+import os
 import time
 
 import requests
 
 from .images import detect_ext, is_valid_image
 
+UPLOAD_VERIFY = os.getenv("UPLOAD_VERIFY", "1") != "0"   # 0 = 上传后不回读校验（快一倍）
 MAX_RETRIES = 3
 RETRY_DELAY_BASE = 5
 RETRY_DELAY_MAX = 15
@@ -43,7 +45,7 @@ def upload_pixhost(image_data):
                     path = show_url.replace("https://pixhost.to/show/", "")
                     for host in PIXHOST_IMAGE_HOSTS:
                         candidate = f"https://{host}.pixhost.to/images/{path}"
-                        if verify_image_url(candidate):
+                        if not UPLOAD_VERIFY or verify_image_url(candidate):
                             url = candidate
                             break
         except Exception as e:
