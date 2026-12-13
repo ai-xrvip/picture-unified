@@ -24,7 +24,7 @@ for _stream in (sys.stdout, sys.stderr):
 LINK_RE = re.compile(r"https?://t\.me/[A-Za-z0-9_]+(?:\?[A-Za-z0-9_=&%.-]*)?")
 SECRET_RE = re.compile(r"secrets\.([A-Za-z0-9_]+)")
 OLD_KEYS = ("xiuren88bot", "buy_487")
-NEW_KEYS = ("aigril_linxibot", "buy_1819")
+NEW_KEYS = ("tg302.xuyuangai.workers.dev",)
 
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", "state", "docs"}
 TEXT_EXT = {".py", ".json", ".yml", ".yaml", ".example", ".env", ".sh", ".ps1"}
