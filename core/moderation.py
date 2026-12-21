@@ -178,10 +178,7 @@ def _sticker_layer():
     if not os.path.exists(path):
         return None
     try:
-        st = Image.open(path).convert("RGBA")
-        if st.getbbox():
-            st = st.crop(st.getbbox())
-        return st
+        return Image.open(path).convert("RGBA")   # 不裁剪，整张用
     except Exception as e:
         print(f"  ⚠️ 贴纸图加载失败（{e}）")
         return None
@@ -216,20 +213,20 @@ def moderate(image_bytes, mode=None, threshold=None, classes=None):
         if mode == "sticker":
             st = _sticker_layer()
             layer = im.convert("RGBA")
-            for x0, y0, x1, y1 in rects:
-                if x1 - x0 < 4 or y1 - y0 < 4:
+            factor = float(os.getenv("COVER_MODERATION_STICKER_SCALE", "1.0"))
+            for _c, _s, (bx, by, bw, bh) in hits:      # 点对点：逐个检测框、不合并、不外扩
+                if bw < 4 or bh < 4:
                     continue
-                bw, bh = x1 - x0, y1 - y0
-                cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+                cx, cy = bx + bw // 2, by + bh // 2
                 if st is not None:
-                    side = int(max(bw, bh) * 1.35)
+                    side = max(4, int(max(bw, bh) * factor))
                     ratio = side / max(st.size)
                     piece = st.resize((max(1, int(st.size[0] * ratio)),
                                        max(1, int(st.size[1] * ratio))))
                     layer.alpha_composite(piece, (cx - piece.size[0] // 2, cy - piece.size[1] // 2))
                 else:
-                    region = _sticker(im.crop((x0, y0, x1, y1)))
-                    layer.paste(region.convert("RGBA"), (x0, y0))
+                    region = _sticker(im.crop((bx, by, bx + bw, by + bh)))
+                    layer.paste(region.convert("RGBA"), (bx, by))
             im = layer.convert("RGB")
         else:
             for x0, y0, x1, y1 in rects:

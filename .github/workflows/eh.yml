@@ -53,6 +53,7 @@ jobs:
           COVER_MODERATION_PAD: ${{ vars.COVER_MODERATION_PAD }}
           COVER_MODERATION_PRECISE: ${{ vars.COVER_MODERATION_PRECISE }}
           COVER_MODERATION_SHRINK: ${{ vars.COVER_MODERATION_SHRINK }}
+          COVER_MODERATION_STICKER_SCALE: ${{ vars.COVER_MODERATION_STICKER_SCALE }}
           # 会员制度：VIP 私密频道 + 导购链接 + 分级阈值
           EH_VIP_CHANNEL_ID: ${{ secrets.EH_VIP_CHANNEL_ID }}
           VIP_LINK_EH: ${{ secrets.VIP_LINK_EH }}
