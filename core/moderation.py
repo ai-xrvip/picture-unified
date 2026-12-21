@@ -213,7 +213,7 @@ def moderate(image_bytes, mode=None, threshold=None, classes=None):
         if mode == "sticker":
             st = _sticker_layer()
             layer = im.convert("RGBA")
-            factor = float(os.getenv("COVER_MODERATION_STICKER_SCALE", "1.0"))
+            factor = float(os.getenv("COVER_MODERATION_STICKER_SCALE", "0.7"))
             for _c, _s, (bx, by, bw, bh) in hits:      # 点对点：逐个检测框、不合并、不外扩
                 if bw < 4 or bh < 4:
                     continue
