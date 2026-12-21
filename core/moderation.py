@@ -14,7 +14,7 @@ DEFAULT_CLASSES = (
     "FEMALE_GENITALIA_EXPOSED",
     "MALE_GENITALIA_EXPOSED",
     "ANUS_EXPOSED",
-    # "BUTTOCKS_EXPOSED",   # 臀部：泳装/内裤常被误判，默认不处理；要的话写进 COVER_MODERATION_CLASSES
+    "BUTTOCKS_EXPOSED",
 )
 
 _detector = None
@@ -34,7 +34,7 @@ def _get_detector():
 
 def detect(image_bytes, threshold=None, classes=None):
     """返回 [(class, score, [x, y, w, h]), ...]，只含敏感类别且过阈值。"""
-    threshold = float(os.getenv("COVER_MODERATION_THRESHOLD", "0.35")) if threshold is None else threshold
+    threshold = float(os.getenv("COVER_MODERATION_THRESHOLD", "0.45")) if threshold is None else threshold
     if classes is None:
         env_cls = os.getenv("COVER_MODERATION_CLASSES", "").strip()
         classes = tuple(c.strip() for c in env_cls.split(",") if c.strip()) if env_cls else DEFAULT_CLASSES
@@ -200,7 +200,7 @@ def moderate(image_bytes, mode=None, threshold=None, classes=None):
         pad = float(os.getenv("COVER_MODERATION_PAD", "0.08"))
         block = int(os.getenv("COVER_MODERATION_BLOCK", str(max(6, min(w, h) // 40))))
         if os.getenv("COVER_MODERATION_PRECISE", "1") != "0":
-            thr = float(os.getenv("COVER_MODERATION_THRESHOLD", "0.35")) if threshold is None else threshold
+            thr = float(os.getenv("COVER_MODERATION_THRESHOLD", "0.45")) if threshold is None else threshold
             hits = _refine(im, hits, thr, tuple(classes or DEFAULT_CLASSES))
             print(f"  🔍 精确化后 {len(hits)} 个框")
         shrink = float(os.getenv("COVER_MODERATION_SHRINK", "1.0"))
@@ -220,7 +220,7 @@ def moderate(image_bytes, mode=None, threshold=None, classes=None):
             for _c, _s, (bx, by, bw, bh) in hits:      # 点对点：逐个检测框、不合并、不外扩
                 # 可按类别单独调比例，如 COVER_MODERATION_STICKER_SCALE_BUTTOCKS=0.5
                 key = "COVER_MODERATION_STICKER_SCALE_" + _c.replace("_EXPOSED", "")
-                factor = float(os.getenv(key, default_factor))
+                factor = float(os.getenv(key, "0.5" if _c == "BUTTOCKS_EXPOSED" else default_factor))
                 if bw < 4 or bh < 4:
                     continue
                 cx, cy = bx + bw // 2, by + bh // 2
