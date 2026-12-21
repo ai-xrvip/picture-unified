@@ -120,6 +120,45 @@ def _merge_boxes(boxes):
     return boxes
 
 
+
+def _refine(im, hits, threshold, classes):
+    """对粗框做放大二次检测，返回更小的精准框列表 [(cls,score,[x,y,w,h])]。
+
+    第一次检测的框经常包住整个胸部/臀部；把该区域裁出来放大 2–3 倍再检一次，
+    通常会给出只覆盖乳头/隐私部位的小框。二次检测不到就退回原框。
+    """
+    W, H = im.size
+    refined = []
+    for cls, score, (x, y, w, h) in hits:
+        margin = max(80, int(max(w, h) * 0.5))
+        x0, y0 = max(0, x - margin), max(0, y - margin)
+        x1, y1 = min(W, x + w + margin), min(H, y + h + margin)
+        if x1 - x0 < 20 or y1 - y0 < 20:
+            refined.append((cls, score, [x, y, w, h]))
+            continue
+        crop = im.crop((x0, y0, x1, y1))
+        cw, ch = crop.size
+        scale = min(3.0, max(1.5, 700.0 / max(cw, ch)))
+        big = crop.resize((int(cw * scale), int(ch * scale)))
+        buf = io.BytesIO()
+        big.save(buf, format="JPEG", quality=95)
+        try:
+            res = _get_detector().detect(buf.getvalue())
+        except Exception:
+            refined.append((cls, score, [x, y, w, h]))
+            continue
+        sub = []
+        for r in res:
+            c = r.get("class", "")
+            if c in tuple(classes) and float(r.get("score", 0)) >= threshold:
+                bx, by, bw, bh = [int(v) for v in r["box"]]
+                sub.append((c, float(r["score"]),
+                            [int(x0 + bx / scale), int(y0 + by / scale),
+                             int(bw / scale), int(bh / scale)]))
+        refined += sub if sub else [(cls, score, [x, y, w, h])]
+    return refined
+
+
 def moderate(image_bytes, mode=None, threshold=None, classes=None):
     """检测 + 遮挡。返回 (bytes, hits)。没命中或异常时原样返回。"""
     mode = mode or os.getenv("COVER_MODERATION_MODE", "mosaic")
@@ -130,9 +169,21 @@ def moderate(image_bytes, mode=None, threshold=None, classes=None):
         from PIL import Image
         im = Image.open(io.BytesIO(image_bytes)).convert("RGB")
         w, h = im.size
-        pad = float(os.getenv("COVER_MODERATION_PAD", "0.25"))
-        block = int(os.getenv("COVER_MODERATION_BLOCK", str(max(8, min(w, h) // 18))))
-        rects = [_expand(box, w, h, pad) for _c, _s, box in hits]
+        pad = float(os.getenv("COVER_MODERATION_PAD", "0.08"))
+        block = int(os.getenv("COVER_MODERATION_BLOCK", str(max(6, min(w, h) // 40))))
+        if os.getenv("COVER_MODERATION_PRECISE", "1") != "0":
+            thr = float(os.getenv("COVER_MODERATION_THRESHOLD", "0.35")) if threshold is None else threshold
+            hits = _refine(im, hits, thr, tuple(classes or DEFAULT_CLASSES))
+            print(f"  🔍 精确化后 {len(hits)} 个框")
+        shrink = float(os.getenv("COVER_MODERATION_SHRINK", "1.0"))
+        boxes = []
+        for _c, _s, (x, y, bw, bh) in hits:
+            if shrink != 1.0:
+                nw, nh = max(4, int(bw * shrink)), max(4, int(bh * shrink))
+                x, y = x + (bw - nw) // 2, y + (bh - nh) // 2
+                bw, bh = nw, nh
+            boxes.append([x, y, bw, bh])
+        rects = [_expand(box, w, h, pad) for box in boxes]
         rects = _merge_boxes([list(r) for r in rects])
         for x0, y0, x1, y1 in rects:
             if x1 - x0 < 4 or y1 - y0 < 4:
