@@ -216,8 +216,11 @@ def moderate(image_bytes, mode=None, threshold=None, classes=None):
         if mode == "sticker":
             st = _sticker_layer()
             layer = im.convert("RGBA")
-            factor = float(os.getenv("COVER_MODERATION_STICKER_SCALE", "0.65"))
+            default_factor = float(os.getenv("COVER_MODERATION_STICKER_SCALE", "0.65"))
             for _c, _s, (bx, by, bw, bh) in hits:      # 点对点：逐个检测框、不合并、不外扩
+                # 可按类别单独调比例，如 COVER_MODERATION_STICKER_SCALE_BUTTOCKS=0.5
+                key = "COVER_MODERATION_STICKER_SCALE_" + _c.replace("_EXPOSED", "")
+                factor = float(os.getenv(key, default_factor))
                 if bw < 4 or bh < 4:
                     continue
                 cx, cy = bx + bw // 2, by + bh // 2
