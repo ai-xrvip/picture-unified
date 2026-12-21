@@ -65,41 +65,52 @@ def _mosaic(region, block):
 
 
 def _sticker(region):
-    from PIL import ImageDraw
+    """贴纸遮挡：优先用 assets/18_sticker.png（圆形 18+ 标），没有就画黄底红框。"""
+    from PIL import Image, ImageDraw, ImageFont
     w, h = region.size
+    path = os.getenv("COVER_MODERATION_STICKER") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "18_sticker.png")
+    if os.path.exists(path):
+        try:
+            st = Image.open(path).convert("RGBA")
+            if st.getbbox():
+                st = st.crop(st.getbbox())
+            side = int(max(w, h) * 1.5)
+            ratio = side / max(st.size)
+            st = st.resize((max(1, int(st.size[0] * ratio)), max(1, int(st.size[1] * ratio))))
+            layer = region.convert("RGBA")
+            ox = (w - st.size[0]) // 2
+            oy = (h - st.size[1]) // 2
+            layer.alpha_composite(st, (ox, oy))
+            return layer.convert(region.mode)
+        except Exception as e:
+            print(f"  ⚠️ 贴纸图加载失败（{e}），改用绘制")
+
     layer = region.convert("RGBA")
     d = ImageDraw.Draw(layer)
     d.rectangle([0, 0, w, h], fill=(255, 230, 120, 255))
     d.rectangle([2, 2, w - 3, h - 3], outline=(200, 40, 40, 255), width=max(3, w // 40))
     text = "18+"
-    from PIL import ImageFont
-    font_path = None
+    font = None
     for fp in (r"C:\Windows\Fonts\arialbd.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
         if os.path.exists(fp):
-            font_path = fp
+            size = max(12, min(w, h) // 3)
+            for _ in range(12):
+                font = ImageFont.truetype(fp, size)
+                tw = d.textlength(text, font=font)
+                if tw <= w * 0.78 and size <= h * 0.55:
+                    break
+                size = max(8, int(size * 0.85))
             break
-    font = None
-    if font_path:
-        size = max(12, min(w, h) // 3)
-        for _ in range(12):                      # 逐步缩小字号直到塞得进框
-            font = ImageFont.truetype(font_path, size)
-            tw = d.textlength(text, font=font)
-            if tw <= w * 0.78 and size <= h * 0.55:
-                break
-            size = max(8, int(size * 0.85))
     if font is None:
         d.text((w // 4, h // 3), text, fill=(200, 40, 40, 255))
     else:
-        try:
-            tw = d.textlength(text, font=font)
-            bbox = d.textbbox((0, 0), text, font=font)
-            th = bbox[3] - bbox[1]
-        except Exception:
-            tw, th = size * 2, size
+        tw = d.textlength(text, font=font)
+        bbox = d.textbbox((0, 0), text, font=font)
+        th = bbox[3] - bbox[1]
         d.text(((w - tw) / 2, (h - th) / 2 - th * 0.15), text, fill=(200, 40, 40, 255), font=font)
     return layer.convert(region.mode)
-
 
 
 def _merge_boxes(boxes):
@@ -118,7 +129,6 @@ def _merge_boxes(boxes):
             if changed:
                 break
     return boxes
-
 
 
 def _refine(im, hits, threshold, classes):
@@ -159,6 +169,24 @@ def _refine(im, hits, threshold, classes):
     return refined
 
 
+
+def _sticker_layer():
+    """加载 assets/18_sticker.png（RGBA），失败返回 None。"""
+    from PIL import Image
+    path = os.getenv("COVER_MODERATION_STICKER") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "18_sticker.png")
+    if not os.path.exists(path):
+        return None
+    try:
+        st = Image.open(path).convert("RGBA")
+        if st.getbbox():
+            st = st.crop(st.getbbox())
+        return st
+    except Exception as e:
+        print(f"  ⚠️ 贴纸图加载失败（{e}）")
+        return None
+
+
 def moderate(image_bytes, mode=None, threshold=None, classes=None):
     """检测 + 遮挡。返回 (bytes, hits)。没命中或异常时原样返回。"""
     mode = mode or os.getenv("COVER_MODERATION_MODE", "mosaic")
@@ -185,18 +213,35 @@ def moderate(image_bytes, mode=None, threshold=None, classes=None):
             boxes.append([x, y, bw, bh])
         rects = [_expand(box, w, h, pad) for box in boxes]
         rects = _merge_boxes([list(r) for r in rects])
-        for x0, y0, x1, y1 in rects:
-            if x1 - x0 < 4 or y1 - y0 < 4:
-                continue
-            region = im.crop((x0, y0, x1, y1))
-            if mode == "blur":
-                from PIL import ImageFilter
-                region = region.filter(ImageFilter.GaussianBlur(max(6, min(region.size) // 12)))
-            elif mode == "sticker":
-                region = _sticker(region)
-            else:
-                region = _mosaic(region, block)
-            im.paste(region, (x0, y0))
+        if mode == "sticker":
+            st = _sticker_layer()
+            layer = im.convert("RGBA")
+            for x0, y0, x1, y1 in rects:
+                if x1 - x0 < 4 or y1 - y0 < 4:
+                    continue
+                bw, bh = x1 - x0, y1 - y0
+                cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+                if st is not None:
+                    side = int(max(bw, bh) * 1.35)
+                    ratio = side / max(st.size)
+                    piece = st.resize((max(1, int(st.size[0] * ratio)),
+                                       max(1, int(st.size[1] * ratio))))
+                    layer.alpha_composite(piece, (cx - piece.size[0] // 2, cy - piece.size[1] // 2))
+                else:
+                    region = _sticker(im.crop((x0, y0, x1, y1)))
+                    layer.paste(region.convert("RGBA"), (x0, y0))
+            im = layer.convert("RGB")
+        else:
+            for x0, y0, x1, y1 in rects:
+                if x1 - x0 < 4 or y1 - y0 < 4:
+                    continue
+                region = im.crop((x0, y0, x1, y1))
+                if mode == "blur":
+                    from PIL import ImageFilter
+                    region = region.filter(ImageFilter.GaussianBlur(max(6, min(region.size) // 12)))
+                else:
+                    region = _mosaic(region, block)
+                im.paste(region, (x0, y0))
         buf = io.BytesIO()
         im.save(buf, format="JPEG", quality=92, subsampling=0)
         return buf.getvalue(), hits
