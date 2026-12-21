@@ -14,7 +14,7 @@ DEFAULT_CLASSES = (
     "FEMALE_GENITALIA_EXPOSED",
     "MALE_GENITALIA_EXPOSED",
     "ANUS_EXPOSED",
-    "BUTTOCKS_EXPOSED",
+    # "BUTTOCKS_EXPOSED",   # 选项 A：不处理臀部（检测框位置常偏移到腿/胯，误判率高）
 )
 
 _detector = None
