@@ -47,6 +47,10 @@ jobs:
           EH_PASS_HASH: ${{ secrets.EH_PASS_HASH }}
           EH_CF_CLEARANCE: ${{ secrets.EH_CF_CLEARANCE }}
           TELEGRAPH_TOKEN: ${{ secrets.TELEGRAPH_TOKEN }}
+          COVER_MODERATION: ${{ vars.COVER_MODERATION }}
+          COVER_MODERATION_MODE: ${{ vars.COVER_MODERATION_MODE }}
+          COVER_MODERATION_THRESHOLD: ${{ vars.COVER_MODERATION_THRESHOLD }}
+          COVER_MODERATION_PAD: ${{ vars.COVER_MODERATION_PAD }}
           # 会员制度：VIP 私密频道 + 导购链接 + 分级阈值
           EH_VIP_CHANNEL_ID: ${{ secrets.EH_VIP_CHANNEL_ID }}
           VIP_LINK_EH: ${{ secrets.VIP_LINK_EH }}

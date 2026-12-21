@@ -15,6 +15,7 @@ from core import ai as ai_core
 from core import config as cfg
 from core import images as img_core
 from core import membership as member
+from core import moderation
 from core import network
 from core import state as state_core
 from core import telegraph as tg_core
@@ -751,6 +752,15 @@ def process_post(title, post_url, cover_url_from_list, channels, chan_seen, dry_
         print("  ❌ 封面获取失败")
         return False
 
+    cover_public = None
+    if moderation.enabled():
+        _cd, _ct = cover_item
+        _cd.seek(0)
+        cover_public, mod_hits = moderation.moderate(_cd.read())
+        if mod_hits:
+            print(f"  🛡️ 封面命中 {len(mod_hits)} 处需遮挡: "
+                  + ", ".join(f"{c}({s:.2f})" for c, s, _b in mod_hits))
+
     sent_any = False
     for ch, n in targets:
         page_urls = page_urls_all if n == 0 else page_urls_all[:n]
@@ -763,8 +773,11 @@ def process_post(title, post_url, cover_url_from_list, channels, chan_seen, dry_
 
         cover_data, cover_ctype = cover_item
         cover_data.seek(0)
+        raw_cover = cover_data.read()
+        if cover_public and (ch.get("role") or "preview") != "vip":
+            raw_cover = cover_public
         ok = tg_send.send_photo(
-            TOKEN, ch["chat_id"], BytesIO(cover_data.read()), cover_ctype, caption
+            TOKEN, ch["chat_id"], BytesIO(raw_cover), cover_ctype, caption
         )
         if ok:
             chan_seen.add(ch, post_url)

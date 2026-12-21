@@ -68,6 +68,10 @@ jobs:
           AI_BASE_URL: ${{ secrets.AI_BASE_URL }}
           AI_MODEL: ${{ secrets.AI_MODEL }}
           TELEGRAPH_TOKEN: ${{ secrets.TELEGRAPH_TOKEN }}
+          COVER_MODERATION: ${{ vars.COVER_MODERATION }}
+          COVER_MODERATION_MODE: ${{ vars.COVER_MODERATION_MODE }}
+          COVER_MODERATION_THRESHOLD: ${{ vars.COVER_MODERATION_THRESHOLD }}
+          COVER_MODERATION_PAD: ${{ vars.COVER_MODERATION_PAD }}
         run: |
           ARGS="4khd"
           [ -n "${{ github.event.inputs.limit }}" ] && ARGS="$ARGS --limit ${{ github.event.inputs.limit }}"

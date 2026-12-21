@@ -18,6 +18,7 @@ from core import ai as ai_core
 from core import config as cfg
 from core import images as img_core
 from core import membership as member
+from core import moderation
 from core import network
 from core import state as state_core
 from core import telegraph as tg_core
@@ -476,6 +477,12 @@ def run(args):
                 chan_seen.add(ch, uid)
             continue
         cover = img_core.pick_cover(cover_candidates)
+        cover_public, mod_hits = (None, [])
+        if moderation.enabled():
+            cover_public, mod_hits = moderation.moderate(cover)
+            if mod_hits:
+                print(f"  🛡️ 封面命中 {len(mod_hits)} 处需遮挡: "
+                      + ", ".join(f"{c}({s:.2f})" for c, s, _b in mod_hits))
 
         sent_any = False
         for ch, n in targets:
@@ -490,7 +497,8 @@ def run(args):
                 continue
 
             caption = build_caption(zh_title, g["title"], tags, telegraph_url)
-            ok = tg_send.send_photo(BOT_TOKEN, ch["chat_id"], BytesIO(cover), "image/jpeg", caption)
+            use_cover = cover_public if (cover_public and (ch.get("role") or "preview") != "vip") else cover
+            ok = tg_send.send_photo(BOT_TOKEN, ch["chat_id"], BytesIO(use_cover), "image/jpeg", caption)
             if ok:
                 chan_seen.add(ch, uid)
                 sent_any = True
