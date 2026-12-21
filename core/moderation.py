@@ -14,7 +14,7 @@ DEFAULT_CLASSES = (
     "FEMALE_GENITALIA_EXPOSED",
     "MALE_GENITALIA_EXPOSED",
     "ANUS_EXPOSED",
-    "BUTTOCKS_EXPOSED",
+    # "BUTTOCKS_EXPOSED",   # 臀部：泳装/内裤常被误判，默认不处理；要的话写进 COVER_MODERATION_CLASSES
 )
 
 _detector = None
@@ -35,7 +35,10 @@ def _get_detector():
 def detect(image_bytes, threshold=None, classes=None):
     """返回 [(class, score, [x, y, w, h]), ...]，只含敏感类别且过阈值。"""
     threshold = float(os.getenv("COVER_MODERATION_THRESHOLD", "0.35")) if threshold is None else threshold
-    classes = tuple(classes or DEFAULT_CLASSES)
+    if classes is None:
+        env_cls = os.getenv("COVER_MODERATION_CLASSES", "").strip()
+        classes = tuple(c.strip() for c in env_cls.split(",") if c.strip()) if env_cls else DEFAULT_CLASSES
+    classes = tuple(classes)
     try:
         res = _get_detector().detect(image_bytes)
     except Exception as e:
@@ -213,7 +216,7 @@ def moderate(image_bytes, mode=None, threshold=None, classes=None):
         if mode == "sticker":
             st = _sticker_layer()
             layer = im.convert("RGBA")
-            factor = float(os.getenv("COVER_MODERATION_STICKER_SCALE", "0.7"))
+            factor = float(os.getenv("COVER_MODERATION_STICKER_SCALE", "0.65"))
             for _c, _s, (bx, by, bw, bh) in hits:      # 点对点：逐个检测框、不合并、不外扩
                 if bw < 4 or bh < 4:
                     continue
