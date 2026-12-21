@@ -32,23 +32,89 @@ def _get_detector():
     return _detector
 
 
-def detect(image_bytes, threshold=None, classes=None):
-    """返回 [(class, score, [x, y, w, h]), ...]，只含敏感类别且过阈值。"""
-    threshold = float(os.getenv("COVER_MODERATION_THRESHOLD", "0.45")) if threshold is None else threshold
+def _iou(a, b):
+    ax0, ay0, aw, ah = a
+    bx0, by0, bw, bh = b
+    ax1, ay1 = ax0 + aw, ay0 + ah
+    bx1, by1 = bx0 + bw, by0 + bh
+    ix0, iy0 = max(ax0, bx0), max(ay0, by0)
+    ix1, iy1 = min(ax1, bx1), min(ay1, by1)
+    iw, ih = max(0, ix1 - ix0), max(0, iy1 - iy0)
+    inter = iw * ih
+    if inter <= 0:
+        return 0.0
+    union = aw * ah + bw * bh - inter
+    return inter / union if union else 0.0
+
+
+def _dedupe(hits):
+    """同一处被多次检出（整图 + 条带）时，保留分数最高的那个。"""
+    hits = sorted(hits, key=lambda x: x[1], reverse=True)
+    kept = []
+    for h in hits:
+        if any(_iou(h[2], k[2]) >= 0.45 for k in kept):
+            continue
+        kept.append(h)
+    return kept
+
+
+def _detect_tiles(im, threshold, classes, rows=3, cols=2):
+    """把图切成带重叠的网格再检测，提升整身/小目标的检出（模型输入只有 320px）。"""
+    W, H = im.size
+    out = []
+    for r in range(rows):
+        y0 = max(0, int(H * r / rows) - 60)
+        y1 = min(H, int(H * (r + 1) / rows) + 60)
+        for c in range(cols):
+            x0 = max(0, int(W * c / cols) - 50)
+            x1 = min(W, int(W * (c + 1) / cols) + 50)
+            crop = im.crop((x0, y0, x1, y1))
+            buf = io.BytesIO()
+            crop.save(buf, format="JPEG", quality=95)
+            try:
+                res = _get_detector().detect(buf.getvalue())
+            except Exception:
+                continue
+            for d in res:
+                cls = d.get("class", "")
+                sc = float(d.get("score", 0))
+                if cls in classes and sc >= threshold:
+                    bx, by, bw, bh = [int(v) for v in d["box"]]
+                    out.append((cls, sc, [bx + x0, by + y0, bw, bh]))
+    return out
+
+
+def detect(image_bytes, threshold=None, classes=None, tiles=None):
+    """返回 [(class, score, [x, y, w, h]), ...]，只含敏感类别且过阈值。
+
+    tiles 默认开：整图检测 + 3 条横带检测去重，整身照里的小目标也能检出。
+    """
+    if threshold is None:
+        threshold = float(os.getenv("COVER_MODERATION_THRESHOLD", "0.45"))
     if classes is None:
         env_cls = os.getenv("COVER_MODERATION_CLASSES", "").strip()
         classes = tuple(c.strip() for c in env_cls.split(",") if c.strip()) if env_cls else DEFAULT_CLASSES
     classes = tuple(classes)
+    if tiles is None:
+        tiles = os.getenv("COVER_MODERATION_TILES", "1") != "0"
     try:
-        res = _get_detector().detect(image_bytes)
+        raw = _get_detector().detect(image_bytes)
     except Exception as e:
         print(f"  ⚠️ 封面检测失败（{type(e).__name__}: {e}），按原图发")
         return []
     out = []
-    for r in res:
+    for r in raw:
         cls = r.get("class", "")
         if cls in classes and float(r.get("score", 0)) >= threshold:
             out.append((cls, float(r["score"]), [int(v) for v in r["box"]]))
+    if tiles:
+        try:
+            from PIL import Image
+            im = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+            out += _detect_tiles(im, threshold, classes)
+            out = _dedupe(out)
+        except Exception as e:
+            print(f"  ⚠️ 条带检测失败（{type(e).__name__}: {e}）")
     return out
 
 
@@ -201,8 +267,12 @@ def moderate(image_bytes, mode=None, threshold=None, classes=None):
         block = int(os.getenv("COVER_MODERATION_BLOCK", str(max(6, min(w, h) // 40))))
         if os.getenv("COVER_MODERATION_PRECISE", "1") != "0":
             thr = float(os.getenv("COVER_MODERATION_THRESHOLD", "0.45")) if threshold is None else threshold
-            hits = _refine(im, hits, thr, tuple(classes or DEFAULT_CLASSES))
-            print(f"  🔍 精确化后 {len(hits)} 个框")
+            # 只对"大框"做二次精化；网格检测出来的小框保持原样（否则会被精化合并回一个）
+            big = [it for it in hits if max(it[2][2], it[2][3]) > 0.30 * max(w, h)]
+            small = [it for it in hits if it not in big]
+            if big:
+                hits = small + _refine(im, big, thr, tuple(classes or DEFAULT_CLASSES))
+            print(f"  🔍 精确化后 {len(hits)} 个框（原 {len(small)+len(big)}）")
         shrink = float(os.getenv("COVER_MODERATION_SHRINK", "1.0"))
         boxes = []
         for _c, _s, (x, y, bw, bh) in hits:
