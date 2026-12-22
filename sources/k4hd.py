@@ -830,7 +830,9 @@ def run(args):
         if k:
             series_counts[k] = series_counts.get(k, 0) + 1
     _r = member.rules("4khd")
-    new_for_cut = [p for p in posts if any(chan_seen.missing(ch, p["url"]) for ch in channels)]
+    new_for_cut = [p for p in posts
+                   if any(chan_seen.missing(ch, p["url"]) for ch in channels)
+                   and not member.decided_public(chan_seen, channels, p["url"])]
     hot_cutoff = member.top_fraction_cutoff([p.get("views", 0) for p in new_for_cut],
                                             _r["top_num"], _r["top_den"])
     print(f"  📈 总类 {len(posts)} 条，本轮新 {len(new_for_cut)} 条，"
@@ -839,7 +841,8 @@ def run(args):
     top = sorted(series_counts.items(), key=lambda x: -x[1])[:3]
     print("  🔁 连推系列 top3:", "，".join(f"{k}×{v}" for k, v in top) or "-")
     new_posts = [p for p in posts
-                 if any(chan_seen.missing(ch, p["url"]) for ch in channels)]
+                 if any(chan_seen.missing(ch, p["url"]) for ch in channels)
+                 and not member.decided_public(chan_seen, channels, p["url"])]
 
     if not new_posts:
         print("暂无新内容")

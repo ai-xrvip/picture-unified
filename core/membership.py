@@ -250,6 +250,24 @@ class ChannelSeen:
         return len(self._entry(ch)[1])
 
 
+
+def decided_public(chan_seen, channels, key):
+    """图集已经只发过公开频道、从未进过会员群 → 视为已经判定为"公开"，
+    之后浏览量再涨也不再改判进会员群（会员规则只在首次处理时判一次）。
+
+    例外：会员群发过、公开没发（半失败）→ 不算 decided_public，下次会补。
+    """
+    seen_public = any(
+        (ch.get("role") or "preview") != "vip" and not chan_seen.missing(ch, key)
+        for ch in channels
+    )
+    seen_vip = any(
+        ch.get("role") == "vip" and not chan_seen.missing(ch, key)
+        for ch in channels
+    )
+    return seen_public and not seen_vip
+
+
 def footer_of(ch, flags=None):
     """页脚规则：
       会员群                        → 不挂页脚

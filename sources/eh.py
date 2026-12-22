@@ -411,6 +411,8 @@ def run(args):
         uid = f"{g['gid']}_{g['token']}"
         if all(not chan_seen.missing(ch, uid) for ch in channels):
             continue
+        if member.decided_public(chan_seen, channels, uid):
+            continue
         metas[uid] = parse_gallery_meta(session, g["url"])
     favs = [m["favs"] for m in metas.values()]
     _r = member.rules("eh")
@@ -423,6 +425,9 @@ def run(args):
         uid = f"{g['gid']}_{g['token']}"
         if all(not chan_seen.missing(ch, uid) for ch in channels):
             print(f"⏭️ 所有频道都已发: {g['title']}")
+            continue
+        if member.decided_public(chan_seen, channels, uid):
+            print(f"⏭️ 已判定为公开（不再改判会员）: {g['title']}")
             continue
 
         print(f"\n处理: {g['title']}")
