@@ -48,7 +48,7 @@ UPLOAD_INTERVAL = int(cfg.getenv("PIXHOST_INTERVAL", "1"))  # pixhost 每张上�
 BASE_URL = "https://www.4khd.com/"
 REST_POSTS = "https://www.4khd.com/wp-json/wp/v2/posts"
 REST_PAGES = int(cfg.getenv("REST_PAGES", "1"))   # 总类页数，每页 100 条
-CROP_RATIO = float(cfg.getenv("CROP_RATIO", "0.015"))   # 四边各裁 1.5%
+CROP_RATIO = float(cfg.getenv("CROP_RATIO", "0.025"))   # 四边各裁 2.5%
 CROP_QUALITY = int(cfg.getenv("CROP_QUALITY", "95"))     # 没有 jpegtran 时的兜底质量
 JPEGTRAN = shutil.which("jpegtran")
 TG_CAPTION_MAX = 1024
@@ -637,7 +637,7 @@ def crop_lossless(data, ratio=None):
 
 
 def download_crop_upload_all(session, urls, referer):
-    """逐张下载 → 四边各裁 1.5% → pixhost 上传 → 释放内存（借鉴 eh 图床方案）。
+    """逐张下载 → 四边各裁 2.5% → pixhost 上传 → 释放内存（借鉴 eh 图床方案）。
 
     返回 pixhost 直链列表；单张失败跳过，全部失败返回空列表。
     """
